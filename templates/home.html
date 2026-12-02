@@ -184,7 +184,7 @@
         /* Suite App Destination Cards */
         .apps-grid {
             display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+            grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 1.35rem;
             margin-bottom: 2.5rem;
         }
@@ -213,6 +213,10 @@
 
         .app-card.newspaper-card {
             border-top: 3px solid var(--gold);
+        }
+
+        .app-card.tasks-card {
+            border-top: 3px solid var(--green);
         }
 
         .app-card-head {
@@ -245,6 +249,11 @@
         .newspaper-card .app-icon-badge {
             background: rgba(245, 158, 11, 0.12);
             border-color: rgba(245, 158, 11, 0.28);
+        }
+
+        .tasks-card .app-icon-badge {
+            background: rgba(74, 222, 128, 0.12);
+            border-color: rgba(74, 222, 128, 0.28);
         }
 
         .app-card h2 {
@@ -353,6 +362,11 @@
             background: rgba(245, 158, 11, 0.14);
         }
 
+        .tasks-card .jump-pill:hover {
+            border-color: var(--green);
+            background: rgba(74, 222, 128, 0.14);
+        }
+
         .cta-btn {
             display: flex;
             align-items: center;
@@ -383,6 +397,12 @@
             background: linear-gradient(135deg, #f59e0b, #d97706);
             color: #0f172a;
             box-shadow: 0 8px 22px rgba(245, 158, 11, 0.2);
+        }
+
+        .cta-tasks {
+            background: linear-gradient(135deg, #4ade80, #10b981);
+            color: #052e16;
+            box-shadow: 0 8px 22px rgba(74, 222, 128, 0.22);
         }
 
         /* Global Settings Section */
@@ -571,6 +591,12 @@
             min-height: 1.2rem;
         }
 
+        @media (max-width: 1080px) {
+            .apps-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+
         @media (max-width: 1020px) {
             .settings-grid {
                 grid-template-columns: 1fr;
@@ -616,6 +642,10 @@
                 <a href="/newspaper/" class="suite-nav-pill">
                     <span>🗞️</span>
                     <span>The Daily Dispatch</span>
+                </a>
+                <a href="/tasks/" class="suite-nav-pill">
+                    <span>✅</span>
+                    <span>Task Manager</span>
                 </a>
             </nav>
 
@@ -722,6 +752,52 @@
 
                 <a href="/newspaper/" class="cta-btn cta-newspaper">Read The Daily Dispatch →</a>
             </div>
+
+            <!-- Task Manager Card -->
+            <div class="app-card tasks-card">
+                <div>
+                    <div class="app-card-head">
+                        <div class="app-card-title-row">
+                            <div class="app-icon-badge">✅</div>
+                            <div>
+                                <h2>Task Manager</h2>
+                                <div class="app-card-sub">Daily habits, recurring chores, work projects &amp; planners</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="status-box" id="tasks-status-box">
+                        <div class="status-metrics">
+                            <div>
+                                <div class="metric-label">Today</div>
+                                <div class="metric-value" id="home-tasks-today">—</div>
+                            </div>
+                            <div>
+                                <div class="metric-label">Points</div>
+                                <div class="metric-value" id="home-tasks-points">—</div>
+                            </div>
+                            <div>
+                                <div class="metric-label">Streak</div>
+                                <div class="metric-value" id="home-tasks-streak">—</div>
+                            </div>
+                        </div>
+                        <div class="status-headline" id="home-tasks-headline">Loading today's task summary...</div>
+                        <div class="status-detail" id="home-tasks-detail"></div>
+                    </div>
+
+                    <div class="quick-jumps-label">Jump To Section</div>
+                    <div class="quick-jumps">
+                        <a href="/tasks/?tab=today" class="jump-pill">⚡ Today</a>
+                        <a href="/tasks/?tab=habits" class="jump-pill">🔁 Habits</a>
+                        <a href="/tasks/?tab=house" class="jump-pill">🏡 House</a>
+                        <a href="/tasks/?tab=work" class="jump-pill">💼 Work</a>
+                        <a href="/tasks/?planner=weekend" class="jump-pill">☀️ Weekend Plan</a>
+                        <a href="/tasks/?tab=stats" class="jump-pill">📊 Stats</a>
+                    </div>
+                </div>
+
+                <a href="/tasks/" class="cta-btn cta-tasks">Open Task Manager →</a>
+            </div>
         </section>
 
         <!-- Global Suite Settings -->
@@ -792,6 +868,7 @@
                         <button type="button" class="action-btn" style="justify-content: flex-start;" onclick="downloadBackup('/api/nutrition/logs?all=true', 'food_logs_backup.json')">📥 Download Food Logs Backup</button>
                         <button type="button" class="action-btn" style="justify-content: flex-start;" onclick="downloadBackup('/api/nutrition/custom_foods', 'food_library_backup.json')">📚 Download Food Library Backup</button>
                         <button type="button" class="action-btn" style="justify-content: flex-start;" onclick="downloadBackup('/newspaper/api/archive', 'newspaper_archive_backup.json')">🗞️ Download Newspaper Archive Backup</button>
+                        <button type="button" class="action-btn" style="justify-content: flex-start;" onclick="downloadBackup('/tasks/api/backup', 'task_manager_backup.json')">✅ Download Task Manager Backup</button>
                     </div>
                 </div>
             </div>
@@ -882,6 +959,34 @@
                 }
                 if (npDate) {
                     npDate.textContent = np.date_display || np.date || '';
+                }
+
+                // Populate Task Manager card
+                const tk = data.tasks || {};
+                const tkToday = document.getElementById('home-tasks-today');
+                const tkPoints = document.getElementById('home-tasks-points');
+                const tkStreak = document.getElementById('home-tasks-streak');
+                const tkHeadline = document.getElementById('home-tasks-headline');
+                const tkDetail = document.getElementById('home-tasks-detail');
+
+                if (tkToday) tkToday.textContent = `${tk.done_today ?? 0} / ${tk.due_today ?? 0}`;
+                if (tkPoints) tkPoints.textContent = `${tk.points_today ?? 0} / ${tk.daily_goal ?? 100}`;
+                if (tkStreak) tkStreak.textContent = `🔥 ${tk.streak ?? 0}d`;
+                if (tkHeadline) {
+                    if ((tk.due_today || 0) === 0 && (tk.total_tasks || 0) === 0) {
+                        tkHeadline.textContent = 'Open Task Manager to add daily habits, chores, or work tasks.';
+                    } else if ((tk.done_today || 0) >= (tk.due_today || 0) && (tk.due_today || 0) > 0) {
+                        tkHeadline.textContent = 'All today\'s queued tasks are complete!';
+                    } else {
+                        const left = Math.max(0, (tk.due_today || 0) - (tk.done_today || 0));
+                        tkHeadline.textContent = `${left} task${left === 1 ? '' : 's'} remaining on Today's list.`;
+                    }
+                }
+                if (tkDetail) {
+                    const details = [];
+                    if (tk.overdue_count) details.push(`${tk.overdue_count} overdue`);
+                    if (tk.today_minutes_left) details.push(`~${tk.today_minutes_left}m est. left`);
+                    tkDetail.textContent = details.join(' • ');
                 }
             } catch (err) {
                 console.error('Failed to load home summary:', err);

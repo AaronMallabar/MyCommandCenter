@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0b1120">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Task Manager">
+    <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='logo.png') }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='logo.png') }}">
+
+    <title>Task Manager — Aaron's Personal Suite</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Lexend:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=1">
+</head>
+<body>
+    <canvas id="confetti-canvas" aria-hidden="true"></canvas>
+
+    <!-- Suite Top Navigation -->
+    <header class="suite-header">
+        <div class="suite-header-inner">
+            <nav class="suite-nav-bar" aria-label="Dashboard Suite Navigation">
+                <a href="/" class="suite-nav-pill">
+                    <span>🏠</span>
+                    <span>Home</span>
+                </a>
+                <a href="/fitness" class="suite-nav-pill">
+                    <span>🚴</span>
+                    <span>Fitness &amp; Health</span>
+                </a>
+                <a href="/newspaper/" class="suite-nav-pill">
+                    <span>🗞️</span>
+                    <span>The Daily Dispatch</span>
+                </a>
+                <a href="/tasks/" class="suite-nav-pill active">
+                    <span>✅</span>
+                    <span>Task Manager</span>
+                </a>
+            </nav>
+
+            <div class="suite-actions">
+                <button type="button" class="icon-btn" onclick="openSettingsModal()" title="Task Manager Settings" aria-label="Settings">
+                    ⚙️ <span class="hide-sm">Settings</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="tasks-main">
+        <!-- Compact Hero Progress Card -->
+        <section class="hero-card" aria-label="Daily Progress">
+            <div class="hero-ring-wrap">
+                <svg class="progress-ring" viewBox="0 0 84 84" width="84" height="84">
+                    <circle class="ring-bg" cx="42" cy="42" r="35" />
+                    <circle class="ring-fg" id="hero-ring-fg" cx="42" cy="42" r="35" stroke-dasharray="219.91" stroke-dashoffset="219.91" />
+                </svg>
+                <div class="ring-center">
+                    <span class="ring-fraction" id="hero-fraction">0/0</span>
+                    <span class="ring-label">Today</span>
+                </div>
+            </div>
+
+            <div class="hero-metrics">
+                <div class="hero-top-row">
+                    <div>
+                        <div class="hero-title-row">
+                            <h1>Task Manager</h1>
+                            <span class="streak-pill" id="hero-streak">🔥 0d</span>
+                        </div>
+                        <div class="hero-date" id="hero-date-label">Today</div>
+                    </div>
+                    <div class="hero-time-chip" id="hero-time-left" title="Estimated remaining time today">⏱ 0m left</div>
+                </div>
+
+                <div class="points-wrap">
+                    <div class="points-label-row">
+                        <span>Daily Points</span>
+                        <span id="hero-points-text">0 / 100 pts</span>
+                    </div>
+                    <div class="points-track">
+                        <div class="points-fill" id="hero-points-fill" style="width: 0%"></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Contextual Planner Banner (Thu/Fri Weekend, Fri/Mon Work Week) -->
+        <div id="planner-banner-slot"></div>
+
+        <!-- Desktop Sub-Tabs (Bottom fixed bar on mobile) -->
+        <nav class="module-tabs" aria-label="Task Manager Sections">
+            <button type="button" class="module-tab active" data-tab="today" onclick="switchTab('today')">
+                <span class="tab-ico">⚡</span>
+                <span class="tab-txt">Today</span>
+            </button>
+            <button type="button" class="module-tab" data-tab="habits" onclick="switchTab('habits')">
+                <span class="tab-ico">🔁</span>
+                <span class="tab-txt">Habits</span>
+            </button>
+            <button type="button" class="module-tab" data-tab="house" onclick="switchTab('house')">
+                <span class="tab-ico">🏡</span>
+                <span class="tab-txt">House</span>
+            </button>
+            <button type="button" class="module-tab" data-tab="work" onclick="switchTab('work')">
+                <span class="tab-ico">💼</span>
+                <span class="tab-txt">Work</span>
+            </button>
+            <button type="button" class="module-tab" data-tab="stats" onclick="switchTab('stats')">
+                <span class="tab-ico">📊</span>
+                <span class="tab-txt">Stats</span>
+            </button>
+        </nav>
+
+        <!-- Tab View Canvas -->
+        <section id="tab-content" class="tab-content" aria-live="polite">
+            <div class="loading-state">Loading tasks...</div>
+        </section>
+    </main>
+
+    <!-- Floating Quick-Add Button -->
+    <button type="button" class="fab-add" onclick="openTaskModal()" aria-label="Add New Task" title="Add Task">
+        <span>+</span>
+    </button>
+
+    <!-- Toast Notification -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Add / Edit Task Modal (Bottom Sheet on Mobile) -->
+    <div id="task-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
+        <div class="modal-sheet">
+            <div class="modal-head">
+                <h2 id="task-modal-title">New Task</h2>
+                <button type="button" class="modal-close" onclick="closeModal('task-modal')" aria-label="Close">✕</button>
+            </div>
+            <form id="task-form" class="modal-body" onsubmit="saveTaskForm(event)">
+                <input type="hidden" id="tf-id">
+
+                <div class="form-row">
+                    <label for="tf-title">Task Name</label>
+                    <div class="input-with-ai">
+                        <input type="text" id="tf-title" placeholder="e.g., Clean toilets, Brush teeth, Q4 review..." required maxlength="140">
+                        <button type="button" class="ai-btn" id="tf-ai-btn" onclick="runAiSuggestTask()" title="Auto-fill schedule, time estimate & subtasks">
+                            ✨ AI Suggest
+                        </button>
+                    </div>
+                    <div id="tf-ai-rationale" class="ai-rationale hidden"></div>
+                </div>
+
+                <div class="form-grid-2">
+                    <div class="form-row">
+                        <label for="tf-section">Section</label>
+                        <select id="tf-section" onchange="onTaskSectionChange()">
+                            <option value="habits">🔁 Daily Habits</option>
+                            <option value="house">🏡 House &amp; Personal</option>
+                            <option value="work">💼 Work</option>
+                        </select>
+                    </div>
+                    <div class="form-row" id="tf-tod-wrap">
+                        <label for="tf-time-of-day">Time of Day</label>
+                        <select id="tf-time-of-day">
+                            <option value="morning">🌅 Morning</option>
+                            <option value="anytime">☀️ Anytime</option>
+                            <option value="evening">🌙 Evening</option>
+                        </select>
+                    </div>
+                    <div class="form-row hidden" id="tf-project-wrap">
+                        <label for="tf-project">Project List</label>
+                        <select id="tf-project"></select>
+                    </div>
+                </div>
+
+                <div class="form-grid-3">
+                    <div class="form-row">
+                        <label for="tf-priority">Priority</label>
+                        <select id="tf-priority">
+                            <option value="1">P1 · Urgent</option>
+                            <option value="2">P2 · High</option>
+                            <option value="3" selected>P3 · Normal</option>
+                            <option value="4">P4 · Low</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label for="tf-est">Est. Mins</label>
+                        <input type="number" id="tf-est" min="1" max="960" placeholder="e.g. 20">
+                    </div>
+                    <div class="form-row">
+                        <label for="tf-points">Points</label>
+                        <input type="number" id="tf-points" min="1" max="500" placeholder="Auto">
+                    </div>
+                </div>
+
+                <div class="quick-chips" aria-label="Quick time estimates">
+                    <button type="button" class="chip-btn" onclick="setQuickEst(5)">5m</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(15)">15m</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(30)">30m</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(45)">45m</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(60)">1h</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(120)">2h</button>
+                </div>
+
+                <div class="form-row">
+                    <label for="tf-schedule">Recurrence / Schedule</label>
+                    <select id="tf-schedule" onchange="onScheduleTypeChange()">
+                        <option value="one_off">One-off (single task)</option>
+                        <option value="daily">Daily (or multiple times/day)</option>
+                        <option value="after_completion">After Completion (chore timer resets when done)</option>
+                        <option value="fixed_interval">Fixed Interval (every N days/weeks/months)</option>
+                        <option value="weekdays">Specific Days of Week</option>
+                        <option value="monthly">Monthly (specific day)</option>
+                        <option value="yearly">Yearly</option>
+                    </select>
+                </div>
+
+                <!-- Dynamic schedule options -->
+                <div id="sched-daily-opts" class="sched-subpanel hidden">
+                    <label for="tf-tpd">Times per day</label>
+                    <div class="stepper-row">
+                        <input type="number" id="tf-tpd" min="1" max="20" value="1">
+                        <span class="hint-txt">e.g. 2 for brushing teeth morning &amp; night</span>
+                    </div>
+                </div>
+
+                <div id="sched-interval-opts" class="sched-subpanel hidden">
+                    <label>Repeat every</label>
+                    <div class="form-grid-2">
+                        <input type="number" id="tf-ival" min="1" max="365" value="30">
+                        <select id="tf-iunit">
+                            <option value="days">Days</option>
+                            <option value="weeks">Weeks</option>
+                            <option value="months">Months</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="sched-weekdays-opts" class="sched-subpanel hidden">
+                    <label>Select weekdays</label>
+                    <div class="weekday-pills" id="tf-weekdays">
+                        <button type="button" class="wd-pill" data-wd="0" onclick="toggleWeekdayBtn(this)">Mon</button>
+                        <button type="button" class="wd-pill" data-wd="1" onclick="toggleWeekdayBtn(this)">Tue</button>
+                        <button type="button" class="wd-pill" data-wd="2" onclick="toggleWeekdayBtn(this)">Wed</button>
+                        <button type="button" class="wd-pill" data-wd="3" onclick="toggleWeekdayBtn(this)">Thu</button>
+                        <button type="button" class="wd-pill" data-wd="4" onclick="toggleWeekdayBtn(this)">Fri</button>
+                        <button type="button" class="wd-pill" data-wd="5" onclick="toggleWeekdayBtn(this)">Sat</button>
+                        <button type="button" class="wd-pill" data-wd="6" onclick="toggleWeekdayBtn(this)">Sun</button>
+                    </div>
+                </div>
+
+                <div id="sched-monthly-opts" class="sched-subpanel hidden">
+                    <label for="tf-month-day">Day of month (1–31)</label>
+                    <input type="number" id="tf-month-day" min="1" max="31" value="1">
+                </div>
+
+                <div id="sched-yearly-opts" class="sched-subpanel hidden">
+                    <div class="form-grid-2">
+                        <div class="form-row">
+                            <label for="tf-yearly-month">Month</label>
+                            <select id="tf-yearly-month">
+                                <option value="1">Jan</option><option value="2">Feb</option><option value="3">Mar</option>
+                                <option value="4">Apr</option><option value="5">May</option><option value="6">Jun</option>
+                                <option value="7">Jul</option><option value="8">Aug</option><option value="9">Sep</option>
+                                <option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option>
+                            </select>
+                        </div>
+                        <div class="form-row">
+                            <label for="tf-yearly-day">Day</label>
+                            <input type="number" id="tf-yearly-day" min="1" max="31" value="1">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="form-grid-2">
+                    <div class="form-row">
+                        <label for="tf-due">Due Date (optional)</label>
+                        <input type="date" id="tf-due">
+                    </div>
+                    <div class="form-row">
+                        <label for="tf-miss">If Missed</label>
+                        <select id="tf-miss">
+                            <option value="reset_streak">Reset streak (don't pile up)</option>
+                            <option value="rollover">Roll over as overdue</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="toggles-row">
+                    <label class="toggle-chip">
+                        <input type="checkbox" id="tf-weekend-pref">
+                        <span>Weekend preferred</span>
+                    </label>
+                    <label class="toggle-chip">
+                        <input type="checkbox" id="tf-outdoor">
+                        <span>☀️ Outdoor / weather-dependent</span>
+                    </label>
+                    <label class="toggle-chip" id="tf-backlog-wrap">
+                        <input type="checkbox" id="tf-backlog">
+                        <span>Put in Backlog</span>
+                    </label>
+                </div>
+
+                <div class="form-row">
+                    <label>Subtasks / Checklist</label>
+                    <div id="tf-subtasks-list" class="subtasks-editor"></div>
+                    <div class="subtask-add-row">
+                        <input type="text" id="tf-new-subtask" placeholder="Add a subtask step..." onkeydown="if(event.key==='Enter'){event.preventDefault();addDraftSubtask();}">
+                        <button type="button" class="btn-secondary" onclick="addDraftSubtask()">Add</button>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <label for="tf-notes">Notes (optional)</label>
+                    <textarea id="tf-notes" rows="2" placeholder="Details, links, context..."></textarea>
+                </div>
+
+                <div class="modal-footer">
+                    <button type="button" id="tf-delete-btn" class="btn-danger hidden" onclick="deleteTaskFromModal()">Delete</button>
+                    <div class="modal-footer-right">
+                        <button type="button" class="btn-secondary" onclick="closeModal('task-modal')">Cancel</button>
+                        <button type="submit" class="btn-primary">Save Task</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Push / Snooze Deadline Modal -->
+    <div id="push-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="push-modal-title">
+        <div class="modal-sheet modal-sheet-sm">
+            <div class="modal-head">
+                <h2 id="push-modal-title">Reschedule / Push</h2>
+                <button type="button" class="modal-close" onclick="closeModal('push-modal')" aria-label="Close">✕</button>
+            </div>
+            <div class="modal-body">
+                <p id="push-task-name" class="push-task-name"></p>
+                <div class="push-grid">
+                    <button type="button" class="push-opt" onclick="executePush('tomorrow')">📅 Tomorrow</button>
+                    <button type="button" class="push-opt" onclick="executePush('this_saturday')">☀️ This Saturday</button>
+                    <button type="button" class="push-opt" onclick="executePush('this_sunday')">🌤️ This Sunday</button>
+                    <button type="button" class="push-opt" onclick="executePush('next_weekend')">🗓️ Next Weekend</button>
+                    <button type="button" class="push-opt" onclick="executePush('+7d')">➕ +7 Days</button>
+                    <button type="button" class="push-opt" id="push-backlog-btn" onclick="executePush('backlog')">📥 Move to Backlog</button>
+                    <button type="button" class="push-opt" id="push-skip-btn" onclick="executePush('skip_cycle')">⏭️ Skip This Cycle</button>
+                </div>
+                <div class="form-row" style="margin-top: 0.75rem;">
+                    <label for="push-custom-date">Or pick a specific date</label>
+                    <div class="subtask-add-row">
+                        <input type="date" id="push-custom-date">
+                        <button type="button" class="btn-primary" onclick="executeCustomDatePush()">Set Date</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Plan My Weekend Modal -->
+    <div id="weekend-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="weekend-modal-title">
+        <div class="modal-sheet modal-sheet-lg">
+            <div class="modal-head">
+                <div>
+                    <h2 id="weekend-modal-title">☀️ Plan My Weekend</h2>
+                    <div class="modal-sub">Match house chores to weekend weather &amp; your realistic time budget</div>
+                </div>
+                <button type="button" class="modal-close" onclick="closeModal('weekend-modal')" aria-label="Close">✕</button>
+            </div>
+            <div id="weekend-modal-body" class="modal-body">
+                <div class="loading-state">Loading weekend weather &amp; chores...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Plan My Week (Work) Modal -->
+    <div id="week-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="week-modal-title">
+        <div class="modal-sheet modal-sheet-lg">
+            <div class="modal-head">
+                <div>
+                    <h2 id="week-modal-title">📅 Plan My Week (Work)</h2>
+                    <div class="modal-sub">Set priorities, check weekly capacity &amp; push overflow to Backlog</div>
+                </div>
+                <button type="button" class="modal-close" onclick="closeModal('week-modal')" aria-label="Close">✕</button>
+            </div>
+            <div id="week-modal-body" class="modal-body">
+                <div class="loading-state">Loading work items...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- New Project Modal -->
+    <div id="project-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="project-modal-title">
+        <div class="modal-sheet modal-sheet-sm">
+            <div class="modal-head">
+                <h2 id="project-modal-title">New Work Project</h2>
+                <button type="button" class="modal-close" onclick="closeModal('project-modal')" aria-label="Close">✕</button>
+            </div>
+            <form class="modal-body" onsubmit="saveProjectForm(event)">
+                <div class="form-row">
+                    <label for="pf-name">Project Name</label>
+                    <input type="text" id="pf-name" placeholder="e.g., Q4 Release, Client Portal..." required maxlength="60">
+                </div>
+                <div class="form-row">
+                    <label>Badge Color</label>
+                    <div class="color-swatches" id="pf-colors">
+                        <button type="button" class="swatch active" data-color="#38bdf8" style="background:#38bdf8" onclick="pickProjectColor(this)"></button>
+                        <button type="button" class="swatch" data-color="#4ade80" style="background:#4ade80" onclick="pickProjectColor(this)"></button>
+                        <button type="button" class="swatch" data-color="#818cf8" style="background:#818cf8" onclick="pickProjectColor(this)"></button>
+                        <button type="button" class="swatch" data-color="#f59e0b" style="background:#f59e0b" onclick="pickProjectColor(this)"></button>
+                        <button type="button" class="swatch" data-color="#f472b6" style="background:#f472b6" onclick="pickProjectColor(this)"></button>
+                        <button type="button" class="swatch" data-color="#fb7185" style="background:#fb7185" onclick="pickProjectColor(this)"></button>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <div class="modal-footer-right">
+                        <button type="button" class="btn-secondary" onclick="closeModal('project-modal')">Cancel</button>
+                        <button type="submit" class="btn-primary">Create Project</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+        <div class="modal-sheet">
+            <div class="modal-head">
+                <h2 id="settings-modal-title">⚙️ Task Manager Settings</h2>
+                <button type="button" class="modal-close" onclick="closeModal('settings-modal')" aria-label="Close">✕</button>
+            </div>
+            <form class="modal-body" onsubmit="saveSettingsForm(event)">
+                <div class="form-grid-2">
+                    <div class="form-row">
+                        <label for="sf-goal">Daily Points Goal</label>
+                        <input type="number" id="sf-goal" min="10" max="1000" step="5">
+                    </div>
+                    <div class="form-row">
+                        <label for="sf-work-hours">Weekly Work Capacity (hrs)</label>
+                        <input type="number" id="sf-work-hours" min="1" max="80" step="0.5">
+                    </div>
+                </div>
+                <div class="form-grid-2">
+                    <div class="form-row">
+                        <label for="sf-sat-hours">Saturday Chore Cap (hrs)</label>
+                        <input type="number" id="sf-sat-hours" min="0.5" max="16" step="0.5">
+                    </div>
+                    <div class="form-row">
+                        <label for="sf-sun-hours">Sunday Chore Cap (hrs)</label>
+                        <input type="number" id="sf-sun-hours" min="0.5" max="16" step="0.5">
+                    </div>
+                </div>
+
+                <div class="toggles-col">
+                    <label class="toggle-chip">
+                        <input type="checkbox" id="sf-sound">
+                        <span>Subtle tactile chime on check-off</span>
+                    </label>
+                    <label class="toggle-chip">
+                        <input type="checkbox" id="sf-weekday-chores">
+                        <span>Show overdue house chores in Today view on weekdays</span>
+                    </label>
+                </div>
+
+                <div class="settings-divider"></div>
+
+                <div class="settings-actions">
+                    <button type="button" class="btn-secondary" onclick="seedSampleTasks()">✨ Load Starter Sample Tasks</button>
+                    <a href="/tasks/api/backup" download="task_manager_backup.json" class="btn-secondary">💾 Export JSON Backup</a>
+                </div>
+
+                <div class="modal-footer">
+                    <div class="modal-footer-right">
+                        <button type="button" class="btn-secondary" onclick="closeModal('settings-modal')">Cancel</button>
+                        <button type="submit" class="btn-primary">Save Settings</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=1"></script>
+</body>
+</html>

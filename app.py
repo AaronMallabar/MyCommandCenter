@@ -1694,11 +1694,19 @@ def get_home_summary():
             'editions_count': len(editions),
         }
 
+        try:
+            from tasks import engine as tasks_engine
+            tasks_summary = tasks_engine.get_tasks_home_summary()
+        except Exception as te:
+            logger.debug(f"Home summary tasks failed: {te}")
+            tasks_summary = {}
+
         return jsonify({
             'app_version': APP_VERSION,
             'settings': settings,
             'fitness': garmin_snapshot,
             'newspaper': newspaper_summary,
+            'tasks': tasks_summary,
         })
     except Exception as e:
         logger.error(f"Error building home summary: {e}")
@@ -7565,6 +7573,9 @@ from newspaper import engine as newspaper_engine
 app.register_blueprint(newspaper_bp)
 if os.environ.get('WERKZEUG_RUN_MAIN') == 'true' or not app.debug:
     newspaper_engine.start_daily_press_scheduler()
+
+from tasks import tasks_bp
+app.register_blueprint(tasks_bp)
 
 if __name__ == '__main__':
 

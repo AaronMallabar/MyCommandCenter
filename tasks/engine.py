@@ -1,0 +1,1661 @@
+import calendar
+import copy
+import json
+import logging
+import os
+import time
+import urllib.request
+import uuid
+from datetime import date, datetime, timedelta
+
+from . import storage
+
+logger = logging.getLogger(__name__)
+
+VALID_SECTIONS = ("habits", "house", "work")
+VALID_TIME_OF_DAY = ("morning", "anytime", "evening")
+VALID_SCHEDULES = (
+    "one_off",
+    "daily",
+    "weekdays",
+    "fixed_interval",
+    "monthly",
+    "yearly",
+    "after_completion",
+)
+VALID_UNITS = ("days", "weeks", "months")
+VALID_MISS_BEHAVIORS = ("reset_streak", "rollover")
+VALID_STATUSES = ("active", "backlog", "completed", "archived")
+
+WMO_WEATHER_CODES = {
+    0: ("Clear Sky", "☀️"),
+    1: ("Mainly Clear", "🌤️"),
+    2: ("Partly Cloudy", "⛅"),
+    3: ("Overcast", "☁️"),
+    45: ("Fog", "🌫️"),
+    48: ("Freezing Fog", "🌫️"),
+    51: ("Light Drizzle", "🌦️"),
+    53: ("Drizzle", "🌦️"),
+    55: ("Dense Drizzle", "🌧️"),
+    61: ("Light Rain", "🌦️"),
+    63: ("Rain", "🌧️"),
+    65: ("Heavy Rain", "🌧️"),
+    71: ("Light Snow", "🌨️"),
+    73: ("Snow", "❄️"),
+    75: ("Heavy Snow", "❄️"),
+    80: ("Rain Showers", "🌦️"),
+    81: ("Showers", "🌧️"),
+    82: ("Heavy Showers", "⛈️"),
+    95: ("Thunderstorm", "⛈️"),
+    96: ("Thunderstorm + Hail", "⛈️"),
+    99: ("Severe Storm", "⛈️"),
+}
+
+_WEATHER_CACHE = {"ts": 0.0, "data": None}
+WEATHER_CACHE_TTL_SEC = 1800
+
+
+def parse_iso_date(val):
+    """Parse YYYY-MM-DD string or date object to date, or None."""
+    if not val:
+        return None
+    if isinstance(val, date) and not isinstance(val, datetime):
+        return val
+    try:
+        return date.fromisoformat(str(val).strip()[:10])
+    except Exception:
+        return None
+
+
+def add_interval(base_date, value, unit):
+    """Add days, weeks, or calendar months safely (clamping day to month end)."""
+    value = max(1, int(value or 1))
+    unit = unit if unit in VALID_UNITS else "days"
+    if unit == "days":
+        return base_date + timedelta(days=value)
+    if unit == "weeks":
+        return base_date + timedelta(weeks=value)
+    # months
+    total_months = (base_date.month - 1) + value
+    year = base_date.year + (total_months // 12)
+    month = (total_months % 12) + 1
+    max_day = calendar.monthrange(year, month)[1]
+    day = min(base_date.day, max_day)
+    return date(year, month, day)
+
+
+def upcoming_weekend_dates(today=None):
+    """Return (saturday_date, sunday_date) for the current or upcoming weekend."""
+    today = today or storage.get_today_date()
+    wd = today.weekday()  # Mon=0 .. Sat=5, Sun=6
+    if wd == 5:
+        return today, today + timedelta(days=1)
+    if wd == 6:
+        return today - timedelta(days=1), today
+    days_to_sat = 5 - wd
+    sat = today + timedelta(days=days_to_sat)
+    return sat, sat + timedelta(days=1)
+
+
+def next_weekend_dates(today=None):
+    """Return (saturday_date, sunday_date) for the weekend after this one."""
+    sat, sun = upcoming_weekend_dates(today)
+    if (today or storage.get_today_date()).weekday() in (5, 6):
+        return sat + timedelta(days=7), sun + timedelta(days=7)
+    return sat + timedelta(days=7), sun + timedelta(days=7)
+
+
+def default_points_for_task(section, priority=3, estimated_minutes=None, interval_value=1, interval_unit="days"):
+    """Compute sensible default points for a task when not explicitly specified."""
+    if section == "habits":
+        return 10
+    if section == "house":
+        days_approx = int(interval_value or 1)
+        if interval_unit == "weeks":
+            days_approx *= 7
+        elif interval_unit == "months":
+            days_approx *= 30
+        base = 20 if days_approx >= 14 else 15
+        if estimated_minutes and int(estimated_minutes) >= 45:
+            base += 10
+        elif estimated_minutes and int(estimated_minutes) >= 25:
+            base += 5
+        return base
+    # work
+    prio_base = {1: 30, 2: 20, 3: 15, 4: 10}.get(int(priority or 3), 15)
+    time_bonus = 0
+    if estimated_minutes:
+        mins = int(estimated_minutes)
+        if mins >= 90:
+            time_bonus = 15
+        elif mins >= 45:
+            time_bonus = 10
+        elif mins >= 25:
+            time_bonus = 5
+    return prio_base + time_bonus
+
+
+def _normalize_subtasks(raw_subtasks):
+    result = []
+    if not isinstance(raw_subtasks, list):
+        return result
+    for item in raw_subtasks:
+        if isinstance(item, str):
+            title = item.strip()
+            if title:
+                result.append({"id": uuid.uuid4().hex[:8], "title": title, "done": False})
+        elif isinstance(item, dict):
+            title = str(item.get("title") or "").strip()
+            if title:
+                result.append({
+                    "id": str(item.get("id") or uuid.uuid4().hex[:8]),
+                    "title": title,
+                    "done": bool(item.get("done", False)),
+                })
+    return result
+
+
+def normalize_task(raw, existing=None):
+    """Validate and normalize a task dict, preserving stats/history from existing if updating."""
+    now_iso = storage.get_now_iso()
+    today_str = storage.get_today_str()
+    base = copy.deepcopy(existing) if existing else {}
+
+    section = str(raw.get("section", base.get("section", "habits"))).lower()
+    if section not in VALID_SECTIONS:
+        section = "habits"
+
+    schedule_type = str(
+        raw.get("schedule_type", base.get("schedule_type", "daily" if section == "habits" else "one_off"))
+    ).lower()
+    if schedule_type not in VALID_SCHEDULES:
+        schedule_type = "daily" if section == "habits" else "one_off"
+
+    try:
+        priority = max(1, min(4, int(raw.get("priority", base.get("priority", 3)))))
+    except (TypeError, ValueError):
+        priority = 3
+
+    est_raw = raw.get("estimated_minutes", base.get("estimated_minutes"))
+    estimated_minutes = None
+    if est_raw not in (None, "", "null"):
+        try:
+            estimated_minutes = max(1, min(960, int(est_raw)))
+        except (TypeError, ValueError):
+            estimated_minutes = None
+
+    try:
+        times_per_day = max(1, min(20, int(raw.get("times_per_day", base.get("times_per_day", 1)))))
+    except (TypeError, ValueError):
+        times_per_day = 1
+
+    try:
+        interval_value = max(1, min(365, int(raw.get("interval_value", base.get("interval_value", 1)))))
+    except (TypeError, ValueError):
+        interval_value = 1
+
+    interval_unit = str(raw.get("interval_unit", base.get("interval_unit", "days"))).lower()
+    if interval_unit not in VALID_UNITS:
+        interval_unit = "days"
+
+    weekdays_raw = raw.get("weekdays", base.get("weekdays", []))
+    weekdays = sorted({int(w) for w in weekdays_raw if str(w).isdigit() and 0 <= int(w) <= 6}) if isinstance(weekdays_raw, list) else []
+
+    try:
+        month_day = max(1, min(31, int(raw.get("month_day", base.get("month_day", 1)))))
+    except (TypeError, ValueError):
+        month_day = 1
+
+    try:
+        yearly_month = max(1, min(12, int(raw.get("yearly_month", base.get("yearly_month", 1)))))
+    except (TypeError, ValueError):
+        yearly_month = 1
+
+    try:
+        yearly_day = max(1, min(31, int(raw.get("yearly_day", base.get("yearly_day", 1)))))
+    except (TypeError, ValueError):
+        yearly_day = 1
+
+    default_miss = "reset_streak" if section == "habits" else "rollover"
+    miss_behavior = str(raw.get("miss_behavior", base.get("miss_behavior", default_miss))).lower()
+    if miss_behavior not in VALID_MISS_BEHAVIORS:
+        miss_behavior = default_miss
+
+    time_of_day = str(raw.get("time_of_day", base.get("time_of_day", "anytime"))).lower()
+    if time_of_day not in VALID_TIME_OF_DAY:
+        time_of_day = "anytime"
+
+    default_weekend_pref = section == "house"
+    weekend_preferred = bool(raw.get("weekend_preferred", base.get("weekend_preferred", default_weekend_pref)))
+    outdoor = bool(raw.get("outdoor", base.get("outdoor", False)))
+
+    pts_raw = raw.get("points", base.get("points"))
+    if pts_raw in (None, "", "null", 0):
+        points = default_points_for_task(section, priority, estimated_minutes, interval_value, interval_unit)
+    else:
+        try:
+            points = max(1, min(500, int(pts_raw)))
+        except (TypeError, ValueError):
+            points = default_points_for_task(section, priority, estimated_minutes, interval_value, interval_unit)
+
+    due_raw = raw.get("due_date", base.get("due_date"))
+    due_parsed = parse_iso_date(due_raw)
+    due_date = due_parsed.isoformat() if due_parsed else None
+
+    # Auto-seed due_date for recurring non-daily/non-weekdays tasks if omitted on creation
+    if not existing and due_date is None and schedule_type in ("after_completion", "fixed_interval", "monthly", "yearly"):
+        if schedule_type == "monthly":
+            today_d = storage.get_today_date()
+            max_d = calendar.monthrange(today_d.year, today_d.month)[1]
+            cand = date(today_d.year, today_d.month, min(month_day, max_d))
+            if cand < today_d:
+                cand = add_interval(date(today_d.year, today_d.month, 1), 1, "months")
+                max_d2 = calendar.monthrange(cand.year, cand.month)[1]
+                cand = date(cand.year, cand.month, min(month_day, max_d2))
+            due_date = cand.isoformat()
+        elif schedule_type == "yearly":
+            today_d = storage.get_today_date()
+            max_d = calendar.monthrange(today_d.year, yearly_month)[1]
+            cand = date(today_d.year, yearly_month, min(yearly_day, max_d))
+            if cand < today_d:
+                max_d2 = calendar.monthrange(today_d.year + 1, yearly_month)[1]
+                cand = date(today_d.year + 1, yearly_month, min(yearly_day, max_d2))
+            due_date = cand.isoformat()
+        else:
+            due_date = today_str
+
+    planned_raw = raw.get("planned_day", base.get("planned_day"))
+    planned_parsed = parse_iso_date(planned_raw)
+    planned_day = planned_parsed.isoformat() if planned_parsed else None
+
+    status = str(raw.get("status", base.get("status", "active"))).lower()
+    if status not in VALID_STATUSES:
+        status = "active"
+
+    subtasks_raw = raw.get("subtasks", base.get("subtasks", []))
+    subtasks = _normalize_subtasks(subtasks_raw)
+
+    project_id = raw.get("project_id", base.get("project_id"))
+    if project_id is not None:
+        project_id = str(project_id).strip() or None
+    if section != "work":
+        project_id = None
+
+    title = str(raw.get("title", base.get("title", ""))).strip()
+    if not title:
+        raise ValueError("Task title is required")
+
+    return {
+        "id": str(base.get("id") or f"t_{uuid.uuid4().hex[:10]}"),
+        "title": title,
+        "notes": str(raw.get("notes", base.get("notes", "")) or "").strip(),
+        "section": section,
+        "project_id": project_id,
+        "priority": priority,
+        "estimated_minutes": estimated_minutes,
+        "points": points,
+        "time_of_day": time_of_day,
+        "schedule_type": schedule_type,
+        "times_per_day": times_per_day if schedule_type in ("daily", "weekdays") else 1,
+        "interval_value": interval_value,
+        "interval_unit": interval_unit,
+        "weekdays": weekdays,
+        "month_day": month_day,
+        "yearly_month": yearly_month,
+        "yearly_day": yearly_day,
+        "miss_behavior": miss_behavior,
+        "weekend_preferred": weekend_preferred,
+        "outdoor": outdoor,
+        "due_date": due_date,
+        "planned_day": planned_day,
+        "status": status,
+        "subtasks": subtasks,
+        "last_completed_date": base.get("last_completed_date"),
+        "streak": int(base.get("streak", 0)),
+        "best_streak": int(base.get("best_streak", 0)),
+        "total_completions": int(base.get("total_completions", 0)),
+        "created_at": base.get("created_at") or now_iso,
+        "updated_at": now_iso,
+    }
+
+
+def compute_next_due_date(task, from_date):
+    """Calculate the next due_date after completion or skipping a cycle."""
+    stype = task.get("schedule_type", "one_off")
+    if stype in ("after_completion", "fixed_interval"):
+        base = from_date
+        if stype == "fixed_interval":
+            cur_due = parse_iso_date(task.get("due_date"))
+            if cur_due:
+                base = cur_due
+        nxt = add_interval(base, task.get("interval_value", 1), task.get("interval_unit", "days"))
+        while stype == "fixed_interval" and nxt <= from_date:
+            nxt = add_interval(nxt, task.get("interval_value", 1), task.get("interval_unit", "days"))
+        return nxt.isoformat()
+
+    if stype == "monthly":
+        day_target = int(task.get("month_day", 1) or 1)
+        nxt_month = add_interval(date(from_date.year, from_date.month, 1), 1, "months")
+        max_d = calendar.monthrange(nxt_month.year, nxt_month.month)[1]
+        return date(nxt_month.year, nxt_month.month, min(day_target, max_d)).isoformat()
+
+    if stype == "yearly":
+        m = int(task.get("yearly_month", 1) or 1)
+        d = int(task.get("yearly_day", 1) or 1)
+        next_year = from_date.year + 1
+        max_d = calendar.monthrange(next_year, m)[1]
+        return date(next_year, m, min(d, max_d)).isoformat()
+
+    if stype == "weekdays":
+        wds = task.get("weekdays") or [0, 1, 2, 3, 4]
+        for offset in range(1, 8):
+            cand = from_date + timedelta(days=offset)
+            if cand.weekday() in wds:
+                return cand.isoformat()
+
+    if stype == "daily":
+        return (from_date + timedelta(days=1)).isoformat()
+
+    return None
+
+
+def _is_scheduled_for_date(task, target_date):
+    """Determine if a task is scheduled specifically for target_date."""
+    stype = task.get("schedule_type", "one_off")
+    if stype == "daily":
+        return True
+    if stype == "weekdays":
+        wds = task.get("weekdays") or []
+        return target_date.weekday() in wds
+    due_d = parse_iso_date(task.get("due_date"))
+    if due_d and due_d <= target_date:
+        return True
+    return False
+
+
+def format_schedule_label(task):
+    """Human-readable schedule summary badge."""
+    stype = task.get("schedule_type", "one_off")
+    if stype == "one_off":
+        return "One-off"
+    if stype == "daily":
+        tpd = int(task.get("times_per_day", 1) or 1)
+        return f"{tpd}× / day" if tpd > 1 else "Daily"
+    if stype == "weekdays":
+        names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        wds = task.get("weekdays") or []
+        if wds == [0, 1, 2, 3, 4]:
+            base = "Weekdays"
+        elif wds == [5, 6]:
+            base = "Weekends"
+        else:
+            base = ", ".join(names[i] for i in wds if 0 <= i < 7) or "Custom days"
+        tpd = int(task.get("times_per_day", 1) or 1)
+        return f"{tpd}× ({base})" if tpd > 1 else base
+    if stype == "after_completion":
+        v = int(task.get("interval_value", 1) or 1)
+        u = task.get("interval_unit", "days")
+        u_lbl = u[:-1] if v == 1 else u
+        return f"Every {v} {u_lbl} (after done)"
+    if stype == "fixed_interval":
+        v = int(task.get("interval_value", 1) or 1)
+        u = task.get("interval_unit", "days")
+        u_lbl = u[:-1] if v == 1 else u
+        return f"Every {v} {u_lbl}"
+    if stype == "monthly":
+        return f"Monthly (day {task.get('month_day', 1)})"
+    if stype == "yearly":
+        m_name = calendar.month_abbr[int(task.get("yearly_month", 1) or 1)]
+        return f"Yearly ({m_name} {task.get('yearly_day', 1)})"
+    return "One-off"
+
+
+def hydrate_tasks(tasks, completions, settings, today=None):
+    """Enrich tasks with today's status, overdue state, and Today-tab visibility."""
+    today = today or storage.get_today_date()
+    today_str = today.isoformat()
+    today_is_weekend = today.weekday() in (5, 6)
+    today_rec = completions.get(today_str, {}) if isinstance(completions, dict) else {}
+    today_counts = today_rec.get("counts", {}) if isinstance(today_rec, dict) else {}
+
+    hydrated = []
+    for raw in tasks:
+        t = copy.deepcopy(raw)
+        tid = t["id"]
+        tpd = int(t.get("times_per_day", 1) or 1)
+        count_today = int(today_counts.get(tid, 0) or 0)
+        count_today = max(0, min(tpd, count_today))
+        completed_today = count_today >= tpd
+
+        due_d = parse_iso_date(t.get("due_date"))
+        planned_d = parse_iso_date(t.get("planned_day"))
+        effective_d = planned_d or due_d
+
+        is_scheduled = _is_scheduled_for_date(t, today)
+        days_until_due = (effective_d - today).days if effective_d else None
+        is_overdue = bool(
+            t.get("status") == "active"
+            and not completed_today
+            and t.get("miss_behavior") == "rollover"
+            and effective_d is not None
+            and effective_d < today
+        )
+        days_overdue = (today - effective_d).days if is_overdue and effective_d else 0
+        is_due_today = bool(
+            t.get("status") == "active"
+            and not completed_today
+            and ((effective_d == today) or (t["section"] == "habits" and is_scheduled))
+        )
+
+        # Determine if task belongs in Today view
+        show_in_today = False
+        if t.get("status") == "archived":
+            show_in_today = False
+        elif completed_today:
+            show_in_today = True
+        elif t.get("status") == "active":
+            if t["section"] == "habits":
+                show_in_today = is_scheduled
+            elif t["section"] == "house":
+                if planned_d == today:
+                    show_in_today = True
+                elif effective_d is not None and effective_d <= today:
+                    if today_is_weekend or not t.get("weekend_preferred", True) or settings.get("show_weekday_house_chores"):
+                        show_in_today = True
+            elif t["section"] == "work":
+                if planned_d == today or (due_d is not None and due_d <= today):
+                    show_in_today = True
+
+        subtasks = t.get("subtasks") or []
+        sub_done = sum(1 for s in subtasks if s.get("done"))
+
+        t["today_count"] = count_today
+        t["completed_today"] = completed_today
+        t["is_scheduled_today"] = is_scheduled
+        t["is_due_today"] = is_due_today
+        t["is_overdue"] = is_overdue
+        t["days_overdue"] = days_overdue
+        t["days_until_due"] = days_until_due
+        t["effective_date"] = effective_d.isoformat() if effective_d else None
+        t["subtasks_done"] = sub_done
+        t["subtasks_total"] = len(subtasks)
+        t["show_in_today"] = show_in_today
+        t["schedule_label"] = format_schedule_label(t)
+        hydrated.append(t)
+
+    return hydrated
+
+
+def _points_for_count(total_points, times_per_day, count):
+    if count <= 0:
+        return 0
+    if count >= times_per_day:
+        return int(total_points)
+    return int(round((total_points * count) / times_per_day))
+
+
+def compute_global_streak(completions, today=None):
+    """Compute consecutive days (ending today or yesterday) with >= 1 completed item."""
+    today = today or storage.get_today_date()
+    completed_days = set()
+    for d_str, rec in (completions or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        if int(rec.get("completed_count", 0) or 0) > 0 or int(rec.get("points", 0) or 0) > 0:
+            d = parse_iso_date(d_str)
+            if d:
+                completed_days.add(d)
+
+    if not completed_days:
+        return 0, 0
+
+    # Active streak
+    active = 0
+    cursor = today if today in completed_days else (today - timedelta(days=1))
+    while cursor in completed_days:
+        active += 1
+        cursor -= timedelta(days=1)
+
+    # Best streak
+    sorted_days = sorted(completed_days)
+    best = 1
+    run = 1
+    for i in range(1, len(sorted_days)):
+        if (sorted_days[i] - sorted_days[i - 1]).days == 1:
+            run += 1
+            if run > best:
+                best = run
+        else:
+            run = 1
+
+    return active, best
+
+
+def build_today_summary(hydrated_tasks, completions, settings, today=None):
+    """Build compact summary metrics for hero card and Home card."""
+    today = today or storage.get_today_date()
+    today_str = today.isoformat()
+    today_rec = completions.get(today_str, {}) if isinstance(completions, dict) else {}
+
+    today_items = [t for t in hydrated_tasks if t.get("show_in_today")]
+    done_today = sum(1 for t in today_items if t.get("completed_today"))
+    due_today = len(today_items)
+
+    today_minutes_left = sum(
+        int(t.get("estimated_minutes") or 0)
+        for t in today_items
+        if not t.get("completed_today")
+    )
+    work_minutes_left = sum(
+        int(t.get("estimated_minutes") or 0)
+        for t in hydrated_tasks
+        if t.get("section") == "work"
+        and t.get("status") == "active"
+        and not t.get("completed_today")
+        and (t.get("show_in_today") or t.get("planned_day"))
+    )
+    overdue_count = sum(1 for t in hydrated_tasks if t.get("is_overdue"))
+    points_today = int(today_rec.get("points", 0) or 0)
+    daily_goal = int(settings.get("daily_points_goal", 100) or 100)
+    active_streak, best_streak = compute_global_streak(completions, today)
+
+    return {
+        "date": today_str,
+        "done_today": done_today,
+        "due_today": due_today,
+        "completion_pct": round((done_today / due_today) * 100) if due_today else 0,
+        "points_today": points_today,
+        "daily_goal": daily_goal,
+        "points_pct": min(100, round((points_today / daily_goal) * 100)) if daily_goal else 0,
+        "streak": active_streak,
+        "best_streak": best_streak,
+        "overdue_count": overdue_count,
+        "today_minutes_left": today_minutes_left,
+        "work_minutes_left": work_minutes_left,
+    }
+
+
+def get_planner_prompts(today=None):
+    """Return contextual planner banners based on day of week (Thu/Fri weekend, Fri/Mon work)."""
+    today = today or storage.get_today_date()
+    wd = today.weekday()  # Mon=0 .. Sun=6
+    sat, sun = upcoming_weekend_dates(today)
+    return {
+        "show_weekend_prompt": wd in (3, 4),  # Thursday or Friday
+        "show_week_prompt": wd in (4, 0),     # Friday or Monday
+        "weekend_sat": sat.isoformat(),
+        "weekend_sun": sun.isoformat(),
+        "weekday": wd,
+    }
+
+
+def get_full_state():
+    """Return full Task Manager state payload for the UI."""
+    today = storage.get_today_date()
+    tasks = storage.load_tasks()
+    projects = storage.load_projects()
+    completions = storage.load_completions()
+    settings = storage.load_settings()
+
+    hydrated = hydrate_tasks(tasks, completions, settings, today)
+    summary = build_today_summary(hydrated, completions, settings, today)
+    prompts = get_planner_prompts(today)
+
+    return {
+        "today": today.isoformat(),
+        "tasks": hydrated,
+        "projects": projects,
+        "settings": settings,
+        "today_summary": summary,
+        "planner_prompts": prompts,
+    }
+
+
+def get_tasks_home_summary():
+    """Lightweight summary for /api/home_summary."""
+    today = storage.get_today_date()
+    tasks = storage.load_tasks()
+    completions = storage.load_completions()
+    settings = storage.load_settings()
+    hydrated = hydrate_tasks(tasks, completions, settings, today)
+    summary = build_today_summary(hydrated, completions, settings, today)
+    summary["total_tasks"] = sum(1 for t in tasks if t.get("status") in ("active", "backlog"))
+    return summary
+
+
+def create_task(payload):
+    tasks = storage.load_tasks()
+    task = normalize_task(payload)
+    tasks.append(task)
+    storage.save_tasks(tasks)
+    return task
+
+
+def update_task(task_id, payload):
+    tasks = storage.load_tasks()
+    for idx, existing in enumerate(tasks):
+        if existing.get("id") == task_id:
+            updated = normalize_task(payload, existing=existing)
+            tasks[idx] = updated
+            storage.save_tasks(tasks)
+            return updated
+    return None
+
+
+def delete_task(task_id):
+    tasks = storage.load_tasks()
+    new_tasks = [t for t in tasks if t.get("id") != task_id]
+    if len(new_tasks) == len(tasks):
+        return False
+    storage.save_tasks(new_tasks)
+    return True
+
+
+def toggle_subtask(task_id, subtask_id):
+    tasks = storage.load_tasks()
+    for t in tasks:
+        if t.get("id") == task_id:
+            for sub in t.get("subtasks") or []:
+                if sub.get("id") == subtask_id:
+                    sub["done"] = not bool(sub.get("done"))
+                    t["updated_at"] = storage.get_now_iso()
+                    storage.save_tasks(tasks)
+                    return t
+    return None
+
+
+def toggle_completion(task_id, delta=1):
+    """Increment/decrement today's completion count for a task, updating points, streaks, and next due."""
+    today = storage.get_today_date()
+    today_str = today.isoformat()
+    tasks = storage.load_tasks()
+    completions = storage.load_completions()
+    settings = storage.load_settings()
+
+    target_idx = next((i for i, t in enumerate(tasks) if t.get("id") == task_id), None)
+    if target_idx is None:
+        return None
+
+    # Pre-check Today summary before mutation for celebration detection
+    pre_hydrated = hydrate_tasks(tasks, completions, settings, today)
+    pre_summary = build_today_summary(pre_hydrated, completions, settings, today)
+
+    task = tasks[target_idx]
+    tpd = max(1, int(task.get("times_per_day", 1) or 1))
+    pts_total = int(task.get("points", 10) or 10)
+
+    rec = completions.setdefault(today_str, {
+        "counts": {},
+        "points": 0,
+        "completed_count": 0,
+        "completed_sections": {},
+        "undo_meta": {},
+    })
+    counts = rec.setdefault("counts", {})
+    sections_map = rec.setdefault("completed_sections", {})
+    undo_meta = rec.setdefault("undo_meta", {})
+
+    old_count = max(0, min(tpd, int(counts.get(task_id, 0) or 0)))
+    new_count = max(0, min(tpd, old_count + int(delta)))
+
+    if new_count == old_count:
+        return {
+            "task": task,
+            "celebrate": None,
+            "points_delta": 0,
+            "state": get_full_state(),
+        }
+
+    old_pts = _points_for_count(pts_total, tpd, old_count)
+    new_pts = _points_for_count(pts_total, tpd, new_count)
+    pts_delta = new_pts - old_pts
+    rec["points"] = max(0, int(rec.get("points", 0) or 0) + pts_delta)
+
+    if new_count > 0:
+        counts[task_id] = new_count
+    else:
+        counts.pop(task_id, None)
+
+    was_done = old_count >= tpd
+    now_done = new_count >= tpd
+
+    if not was_done and now_done:
+        # Save undo snapshot before advancing dates/streaks
+        undo_meta[task_id] = {
+            "due_date": task.get("due_date"),
+            "planned_day": task.get("planned_day"),
+            "status": task.get("status"),
+            "last_completed_date": task.get("last_completed_date"),
+            "streak": task.get("streak", 0),
+            "best_streak": task.get("best_streak", 0),
+            "total_completions": task.get("total_completions", 0),
+        }
+
+        prev_done = parse_iso_date(task.get("last_completed_date"))
+        if prev_done == today:
+            new_streak = max(1, int(task.get("streak", 0) or 0))
+        elif prev_done and (today - prev_done).days <= 2 and task.get("schedule_type") == "daily":
+            new_streak = int(task.get("streak", 0) or 0) + 1
+        elif prev_done and task.get("schedule_type") in ("weekdays", "after_completion", "fixed_interval", "monthly", "yearly"):
+            new_streak = int(task.get("streak", 0) or 0) + 1
+        else:
+            new_streak = 1
+
+        task["streak"] = new_streak
+        task["best_streak"] = max(int(task.get("best_streak", 0) or 0), new_streak)
+        task["total_completions"] = int(task.get("total_completions", 0) or 0) + 1
+        task["last_completed_date"] = today_str
+        task["planned_day"] = None
+
+        if task.get("schedule_type") == "one_off":
+            task["status"] = "completed"
+        elif task.get("schedule_type") in ("after_completion", "fixed_interval", "monthly", "yearly"):
+            task["due_date"] = compute_next_due_date(task, today)
+
+        task["updated_at"] = storage.get_now_iso()
+        sections_map[task_id] = task.get("section", "habits")
+        rec["completed_count"] = len(sections_map)
+
+    elif was_done and not now_done:
+        # Undo full completion
+        snap = undo_meta.pop(task_id, None)
+        if snap:
+            task["due_date"] = snap.get("due_date")
+            task["planned_day"] = snap.get("planned_day")
+            task["status"] = snap.get("status", "active")
+            task["last_completed_date"] = snap.get("last_completed_date")
+            task["streak"] = int(snap.get("streak", 0) or 0)
+            task["best_streak"] = int(snap.get("best_streak", 0) or 0)
+            task["total_completions"] = int(snap.get("total_completions", 0) or 0)
+        else:
+            if task.get("schedule_type") == "one_off" and task.get("status") == "completed":
+                task["status"] = "active"
+            task["total_completions"] = max(0, int(task.get("total_completions", 0) or 0) - 1)
+            task["streak"] = max(0, int(task.get("streak", 0) or 0) - 1)
+        task["updated_at"] = storage.get_now_iso()
+        sections_map.pop(task_id, None)
+        rec["completed_count"] = len(sections_map)
+
+    storage.save_tasks(tasks)
+    storage.save_completions(completions)
+
+    full_state = get_full_state()
+    post_summary = full_state["today_summary"]
+
+    celebrate = None
+    if delta > 0:
+        hit_all_today = (
+            post_summary["due_today"] > 0
+            and post_summary["done_today"] >= post_summary["due_today"]
+            and pre_summary["done_today"] < pre_summary["due_today"]
+        )
+        hit_points_goal = (
+            post_summary["points_today"] >= post_summary["daily_goal"]
+            and pre_summary["points_today"] < pre_summary["daily_goal"]
+        )
+        if hit_all_today:
+            celebrate = "all_today"
+        elif hit_points_goal:
+            celebrate = "daily_goal"
+
+    return {
+        "task": task,
+        "celebrate": celebrate,
+        "points_delta": pts_delta,
+        "state": full_state,
+    }
+
+
+def push_task(task_id, target):
+    """Push/reschedule a task deadline or move to backlog/this_week/skip_cycle."""
+    today = storage.get_today_date()
+    sat, sun = upcoming_weekend_dates(today)
+    next_sat, _ = next_weekend_dates(today)
+
+    tasks = storage.load_tasks()
+    for t in tasks:
+        if t.get("id") != task_id:
+            continue
+
+        if target == "tomorrow":
+            d = (today + timedelta(days=1)).isoformat()
+            t["due_date"] = d
+            t["planned_day"] = d
+            if t.get("status") == "backlog":
+                t["status"] = "active"
+        elif target == "this_saturday":
+            d = sat.isoformat()
+            t["due_date"] = d
+            t["planned_day"] = d
+            if t.get("status") == "backlog":
+                t["status"] = "active"
+        elif target == "this_sunday":
+            d = sun.isoformat()
+            t["due_date"] = d
+            t["planned_day"] = d
+            if t.get("status") == "backlog":
+                t["status"] = "active"
+        elif target == "next_weekend":
+            d = next_sat.isoformat()
+            t["due_date"] = d
+            t["planned_day"] = d
+            if t.get("status") == "backlog":
+                t["status"] = "active"
+        elif target == "+7d":
+            d = (today + timedelta(days=7)).isoformat()
+            t["due_date"] = d
+            t["planned_day"] = None
+            if t.get("status") == "backlog":
+                t["status"] = "active"
+        elif target == "backlog":
+            t["status"] = "backlog"
+            t["planned_day"] = None
+        elif target == "this_week":
+            t["status"] = "active"
+        elif target == "skip_cycle":
+            nxt = compute_next_due_date(t, today)
+            if nxt:
+                t["due_date"] = nxt
+            t["planned_day"] = None
+        else:
+            parsed = parse_iso_date(target)
+            if not parsed:
+                raise ValueError(f"Invalid push target: {target}")
+            t["due_date"] = parsed.isoformat()
+            t["planned_day"] = parsed.isoformat()
+            if t.get("status") == "backlog":
+                t["status"] = "active"
+
+        t["updated_at"] = storage.get_now_iso()
+        storage.save_tasks(tasks)
+        return t
+    return None
+
+
+def create_project(payload):
+    name = str((payload or {}).get("name") or "").strip()
+    if not name:
+        raise ValueError("Project name is required")
+    color = str((payload or {}).get("color") or "#38bdf8").strip()
+    projects = storage.load_projects()
+    proj = {
+        "id": f"p_{uuid.uuid4().hex[:8]}",
+        "name": name,
+        "color": color,
+        "created_at": storage.get_now_iso(),
+    }
+    projects.append(proj)
+    storage.save_projects(projects)
+    return proj
+
+
+def update_project(project_id, payload):
+    projects = storage.load_projects()
+    for p in projects:
+        if p.get("id") == project_id:
+            if "name" in payload and str(payload["name"]).strip():
+                p["name"] = str(payload["name"]).strip()
+            if "color" in payload and str(payload["color"]).strip():
+                p["color"] = str(payload["color"]).strip()
+            storage.save_projects(projects)
+            return p
+    return None
+
+
+def delete_project(project_id):
+    projects = storage.load_projects()
+    new_projects = [p for p in projects if p.get("id") != project_id]
+    if len(new_projects) == len(projects):
+        return False
+    storage.save_projects(new_projects)
+    tasks = storage.load_tasks()
+    changed = False
+    for t in tasks:
+        if t.get("project_id") == project_id:
+            t["project_id"] = None
+            changed = True
+    if changed:
+        storage.save_tasks(tasks)
+    return True
+
+
+def compute_stats():
+    """Compute 12-week heatmap, streaks, 14-day points bars, and section breakdowns."""
+    today = storage.get_today_date()
+    tasks = storage.load_tasks()
+    completions = storage.load_completions()
+    settings = storage.load_settings()
+    goal = int(settings.get("daily_points_goal", 100) or 100)
+
+    heatmap = []
+    start_day = today - timedelta(days=83)
+    for i in range(84):
+        d = start_day + timedelta(days=i)
+        d_str = d.isoformat()
+        rec = completions.get(d_str, {}) if isinstance(completions, dict) else {}
+        pts = int(rec.get("points", 0) or 0)
+        cnt = int(rec.get("completed_count", 0) or 0)
+        if pts <= 0 and cnt <= 0:
+            level = 0
+        elif pts < goal * 0.35:
+            level = 1
+        elif pts < goal * 0.7:
+            level = 2
+        elif pts < goal:
+            level = 3
+        else:
+            level = 4
+        heatmap.append({
+            "date": d_str,
+            "weekday": d.weekday(),
+            "points": pts,
+            "completed_count": cnt,
+            "level": level,
+        })
+
+    bars_14d = heatmap[-14:]
+    points_7d = sum(item["points"] for item in heatmap[-7:])
+    points_30d = sum(item["points"] for item in heatmap[-30:])
+
+    sec_7d = {"habits": 0, "house": 0, "work": 0}
+    sec_30d = {"habits": 0, "house": 0, "work": 0}
+    for i in range(30):
+        d_str = (today - timedelta(days=i)).isoformat()
+        rec = completions.get(d_str, {}) if isinstance(completions, dict) else {}
+        sec_map = rec.get("completed_sections", {}) if isinstance(rec, dict) else {}
+        for _, sec in sec_map.items():
+            if sec in sec_30d:
+                sec_30d[sec] += 1
+                if i < 7:
+                    sec_7d[sec] += 1
+
+    active_streak, best_streak = compute_global_streak(completions, today)
+    habit_streaks = sorted(
+        [
+            {
+                "id": t["id"],
+                "title": t["title"],
+                "streak": int(t.get("streak", 0) or 0),
+                "best_streak": int(t.get("best_streak", 0) or 0),
+                "total_completions": int(t.get("total_completions", 0) or 0),
+            }
+            for t in tasks
+            if t.get("section") == "habits" and t.get("status") == "active"
+        ],
+        key=lambda x: (x["streak"], x["best_streak"]),
+        reverse=True,
+    )
+
+    return {
+        "goal": goal,
+        "active_streak": active_streak,
+        "best_streak": best_streak,
+        "points_7d": points_7d,
+        "points_30d": points_30d,
+        "heatmap": heatmap,
+        "bars_14d": bars_14d,
+        "section_7d": sec_7d,
+        "section_30d": sec_30d,
+        "habit_streaks": habit_streaks[:8],
+    }
+
+
+def _resolve_location_coords():
+    """Reuse location coordinates from newspaper editorial settings or Garmin snapshot."""
+    lat = None
+    lon = None
+    location_name = ""
+    editorial_path = os.path.join("garmin_cache", "newspaper", "editorial_settings.json")
+    try:
+        if os.path.exists(editorial_path):
+            with open(editorial_path, "r", encoding="utf-8") as f:
+                ed = json.load(f)
+            if isinstance(ed, dict):
+                lat = ed.get("weather_lat")
+                lon = ed.get("weather_lon")
+                location_name = ed.get("local_location") or ""
+    except Exception:
+        pass
+
+    if lat is None or lon is None:
+        try:
+            from newspaper import engine as np_engine
+            snap = np_engine._load_latest_garmin_snapshot()
+            if isinstance(snap, dict):
+                lat = snap.get("lat")
+                lon = snap.get("lon")
+        except Exception:
+            pass
+
+    return lat, lon, location_name
+
+
+def fetch_weekend_weather():
+    """Fetch Saturday & Sunday weather forecast via Open-Meteo (cached 30 min)."""
+    now_ts = time.time()
+    today = storage.get_today_date()
+    sat, sun = upcoming_weekend_dates(today)
+    sat_str = sat.isoformat()
+    sun_str = sun.isoformat()
+
+    if _WEATHER_CACHE["data"] and (now_ts - _WEATHER_CACHE["ts"]) < WEATHER_CACHE_TTL_SEC:
+        cached = _WEATHER_CACHE["data"]
+        if cached.get("sat_date") == sat_str:
+            return cached
+
+    lat, lon, loc_name = _resolve_location_coords()
+    if lat is None or lon is None:
+        return {
+            "available": False,
+            "reason": "Set your location in Daily Dispatch Editorial Desk (or sync a Garmin GPS activity) to see weekend weather.",
+            "sat_date": sat_str,
+            "sun_date": sun_str,
+            "location": loc_name,
+            "saturday": None,
+            "sunday": None,
+        }
+
+    url = (
+        f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max"
+        "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FNew_York&forecast_days=7"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "MyGarminDash-Tasks/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        daily = raw.get("daily") or {}
+        dates = daily.get("time") or []
+        codes = daily.get("weather_code") or []
+        highs = daily.get("temperature_2m_max") or []
+        lows = daily.get("temperature_2m_min") or []
+        precips = daily.get("precipitation_probability_max") or []
+        winds = daily.get("wind_speed_10m_max") or []
+
+        def _extract(target_str):
+            if target_str not in dates:
+                return None
+            idx = dates.index(target_str)
+            code = int(codes[idx]) if idx < len(codes) and codes[idx] is not None else 0
+            cond, icon = WMO_WEATHER_CODES.get(code, ("Clear", "🌤️"))
+            precip = int(precips[idx]) if idx < len(precips) and precips[idx] is not None else 0
+            return {
+                "date": target_str,
+                "condition": cond,
+                "icon": icon,
+                "high_f": round(highs[idx]) if idx < len(highs) and highs[idx] is not None else None,
+                "low_f": round(lows[idx]) if idx < len(lows) and lows[idx] is not None else None,
+                "precip_pct": precip,
+                "wind_mph": round(winds[idx]) if idx < len(winds) and winds[idx] is not None else None,
+                "outdoor_friendly": precip < 40 and code not in (63, 65, 73, 75, 81, 82, 95, 96, 99),
+            }
+
+        payload = {
+            "available": True,
+            "sat_date": sat_str,
+            "sun_date": sun_str,
+            "location": loc_name or f"{round(float(lat), 2)}, {round(float(lon), 2)}",
+            "saturday": _extract(sat_str),
+            "sunday": _extract(sun_str),
+        }
+        _WEATHER_CACHE["ts"] = now_ts
+        _WEATHER_CACHE["data"] = payload
+        return payload
+    except Exception as e:
+        logger.warning(f"Weekend weather fetch failed: {e}")
+        return {
+            "available": False,
+            "reason": "Weather service temporarily unreachable.",
+            "sat_date": sat_str,
+            "sun_date": sun_str,
+            "location": loc_name,
+            "saturday": None,
+            "sunday": None,
+        }
+
+
+def get_weekend_planner_data():
+    """Return weather + candidate house/personal tasks for the Weekend Planner modal."""
+    today = storage.get_today_date()
+    sat, sun = upcoming_weekend_dates(today)
+    sat_str, sun_str = sat.isoformat(), sun.isoformat()
+    cutoff = sun + timedelta(days=5)
+
+    tasks = storage.load_tasks()
+    completions = storage.load_completions()
+    settings = storage.load_settings()
+    hydrated = hydrate_tasks(tasks, completions, settings, today)
+
+    candidates = []
+    for t in hydrated:
+        if t.get("status") != "active" or t.get("completed_today"):
+            continue
+        if t.get("section") == "house":
+            due_d = parse_iso_date(t.get("due_date"))
+            plan_d = parse_iso_date(t.get("planned_day"))
+            if plan_d in (sat, sun) or due_d is None or due_d <= cutoff:
+                candidates.append(t)
+
+    candidates.sort(key=lambda x: (
+        0 if x.get("is_overdue") else 1,
+        x.get("priority", 3),
+        x.get("effective_date") or "9999-99-99",
+    ))
+
+    return {
+        "sat_date": sat_str,
+        "sun_date": sun_str,
+        "sat_hours": settings.get("weekend_sat_hours", 3.0),
+        "sun_hours": settings.get("weekend_sun_hours", 2.0),
+        "weather": fetch_weekend_weather(),
+        "candidates": candidates,
+    }
+
+
+def apply_weekend_plan(assignments):
+    """Apply {task_id: 'sat'|'sun'|'next_weekend'|'unplanned'} assignments."""
+    today = storage.get_today_date()
+    sat, sun = upcoming_weekend_dates(today)
+    next_sat, _ = next_weekend_dates(today)
+    sat_str, sun_str, next_sat_str = sat.isoformat(), sun.isoformat(), next_sat.isoformat()
+
+    tasks = storage.load_tasks()
+    updated = 0
+    for t in tasks:
+        tid = t.get("id")
+        if tid not in assignments:
+            continue
+        choice = assignments[tid]
+        if choice == "sat":
+            t["planned_day"] = sat_str
+            if t.get("due_date") and t["due_date"] < sat_str:
+                t["due_date"] = sat_str
+        elif choice == "sun":
+            t["planned_day"] = sun_str
+            if t.get("due_date") and t["due_date"] < sun_str:
+                t["due_date"] = sun_str
+        elif choice == "next_weekend":
+            t["planned_day"] = None
+            t["due_date"] = next_sat_str
+        elif choice == "unplanned":
+            t["planned_day"] = None
+        t["updated_at"] = storage.get_now_iso()
+        updated += 1
+
+    storage.save_tasks(tasks)
+    return updated
+
+
+def apply_week_plan(items):
+    """Apply [{id, status: 'active'|'backlog', priority?: 1..4, planned_day?: YYYY-MM-DD|None}]."""
+    tasks = storage.load_tasks()
+    by_id = {t["id"]: t for t in tasks}
+    updated = 0
+    for item in items or []:
+        tid = item.get("id")
+        t = by_id.get(tid)
+        if not t:
+            continue
+        if item.get("status") in ("active", "backlog"):
+            t["status"] = item["status"]
+        if "priority" in item and item["priority"] is not None:
+            try:
+                t["priority"] = max(1, min(4, int(item["priority"])))
+            except (TypeError, ValueError):
+                pass
+        if "planned_day" in item:
+            pd = parse_iso_date(item["planned_day"])
+            t["planned_day"] = pd.isoformat() if pd else None
+        if t.get("status") == "backlog":
+            t["planned_day"] = None
+        t["updated_at"] = storage.get_now_iso()
+        updated += 1
+
+    storage.save_tasks(tasks)
+    return updated
+
+
+def _heuristic_suggest_task(title, section_hint="", notes=""):
+    """Deterministic fallback when Gemini is unavailable."""
+    low = f"{title} {notes}".lower()
+    section = section_hint if section_hint in VALID_SECTIONS else "work"
+    if any(k in low for k in ("brush", "floss", "vitamins", "meds", "stretch", "water", "read ", "journal", "workout", "sleep", "meditate")):
+        section = "habits"
+    elif any(k in low for k in ("toilet", "bathroom", "clean", "vacuum", "mop", "laundry", "trash", "mow", "yard", "gutter", "filter", "decorat", "grocer", "dishes", "fridge", "sheets", "car wash")):
+        section = "house"
+
+    schedule_type = "one_off"
+    times_per_day = 1
+    interval_value = 1
+    interval_unit = "days"
+    estimated_minutes = 20
+    priority = 3
+    miss_behavior = "reset_streak" if section == "habits" else "rollover"
+    weekend_preferred = section == "house"
+    outdoor = any(k in low for k in ("yard", "mow", "lawn", "gutter", "garden", "patio", "car", "outdoor", "deck", "leaves"))
+    subtasks = []
+    rationale = "Smart local suggestion based on task keywords."
+
+    if "brush" in low or "teeth" in low:
+        section = "habits"
+        schedule_type = "daily"
+        times_per_day = 2
+        estimated_minutes = 3
+        rationale = "Twice daily keeps morning and evening oral care tracked cleanly in one row."
+    elif section == "habits":
+        schedule_type = "daily"
+        estimated_minutes = 15
+        rationale = "Daily habit schedule with streak reset if missed."
+    elif "toilet" in low or "bathroom" in low:
+        schedule_type = "after_completion"
+        interval_value = 30 if "toilet" in low else 14
+        interval_unit = "days"
+        estimated_minutes = 25
+        subtasks = ["Spray & scrub bowl", "Wipe seat, tank & base", "Mop around toilet"]
+        rationale = "Repeats after completion so the cycle resets from the day you actually clean it."
+    elif "filter" in low or "hvac" in low:
+        schedule_type = "after_completion"
+        interval_value = 3
+        interval_unit = "months"
+        estimated_minutes = 10
+        rationale = "HVAC/water filters typically need swapping every ~90 days."
+    elif "sheet" in low or "bedding" in low:
+        schedule_type = "after_completion"
+        interval_value = 14
+        interval_unit = "days"
+        estimated_minutes = 15
+        rationale = "Every 2 weeks from completion keeps bedding fresh without strict weekday pressure."
+    elif "laundry" in low or "vacuum" in low or "mop" in low:
+        schedule_type = "after_completion"
+        interval_value = 7
+        interval_unit = "days"
+        estimated_minutes = 35
+        rationale = "Weekly after completion fits naturally into weekend chore planning."
+    elif "mow" in low or "yard" in low or "lawn" in low:
+        schedule_type = "after_completion"
+        interval_value = 10
+        interval_unit = "days"
+        estimated_minutes = 45
+        outdoor = True
+        rationale = "Outdoor chore suggested every ~10 days after completion, weather-aware."
+    elif any(k in low for k in ("christmas", "decorat", "install", "fix", "call ", "buy ", "submit", "tax")):
+        schedule_type = "one_off"
+        estimated_minutes = 45
+        rationale = "Looks like a one-time task rather than a recurring schedule."
+    elif section == "work":
+        schedule_type = "one_off"
+        estimated_minutes = 45
+        priority = 2 if any(k in low for k in ("urgent", "asap", "deadline", "bug", "client", "deploy", "review")) else 3
+        subtasks = ["Outline scope & key deliverables", "Execute main work", "Final check & wrap-up"]
+        rationale = "Structured as a prioritized work item with starter subtasks and a 45m estimate."
+
+    return {
+        "section": section,
+        "schedule_type": schedule_type,
+        "times_per_day": times_per_day,
+        "interval_value": interval_value,
+        "interval_unit": interval_unit,
+        "weekdays": [],
+        "estimated_minutes": estimated_minutes,
+        "priority": priority,
+        "points": default_points_for_task(section, priority, estimated_minutes, interval_value, interval_unit),
+        "miss_behavior": miss_behavior,
+        "weekend_preferred": weekend_preferred,
+        "outdoor": outdoor,
+        "subtasks": subtasks,
+        "rationale": rationale,
+        "ai_powered": False,
+    }
+
+
+def ai_suggest_task(title, section_hint="", notes=""):
+    """Use Gemini (with heuristic fallback) to suggest recurrence, estimate, and subtasks."""
+    title = str(title or "").strip()
+    if not title:
+        raise ValueError("Title is required for AI suggestions")
+
+    fallback = _heuristic_suggest_task(title, section_hint, notes)
+    try:
+        from newspaper import engine as np_engine
+        model_pref = np_engine._get_preferred_ai_model()
+        prompt = f"""You are a practical personal productivity assistant (zero fluff, realistic frequencies).
+Analyze this task and suggest the best configuration.
+
+Task title: {title}
+Section hint (optional): {section_hint or 'none'}
+Notes (optional): {notes or 'none'}
+
+Return a single JSON object with these exact keys:
+- "section": one of "habits", "house", "work"
+- "schedule_type": one of "one_off", "daily", "weekdays", "after_completion", "fixed_interval", "monthly", "yearly"
+  (Note: for chores like cleaning toilets, sheets, vacuuming, yard work, prefer "after_completion" so the timer resets from when it was actually done.)
+- "times_per_day": integer >= 1 (e.g., 2 for brushing teeth, otherwise 1)
+- "interval_value": integer >= 1 (for after_completion or fixed_interval)
+- "interval_unit": one of "days", "weeks", "months"
+- "weekdays": array of integers 0..6 (0=Mon..6=Sun), only if schedule_type is "weekdays"
+- "estimated_minutes": integer (realistic estimate in minutes)
+- "priority": integer 1..4 (1=Urgent, 2=High, 3=Normal, 4=Low)
+- "miss_behavior": "reset_streak" (for daily/habit things) or "rollover" (for chores/work that get pushed)
+- "weekend_preferred": boolean (true for most house chores)
+- "outdoor": boolean (true if weather matters, e.g. mowing, washing car, outdoor decorations)
+- "subtasks": array of 0 to 5 concise action strings (especially helpful for work projects or multi-step chores; empty array for simple habits)
+- "rationale": 1 concise sentence explaining your suggested cadence & estimate.
+"""
+        ai_res, _ = np_engine._call_gemini_json(prompt, model_name=model_pref)
+        if not isinstance(ai_res, dict):
+            return fallback
+
+        sec = ai_res.get("section", fallback["section"])
+        if sec not in VALID_SECTIONS:
+            sec = fallback["section"]
+        stype = ai_res.get("schedule_type", fallback["schedule_type"])
+        if stype not in VALID_SCHEDULES:
+            stype = fallback["schedule_type"]
+        tpd = max(1, min(10, int(ai_res.get("times_per_day", 1) or 1)))
+        ival = max(1, min(365, int(ai_res.get("interval_value", 1) or 1)))
+        iunit = ai_res.get("interval_unit", "days")
+        if iunit not in VALID_UNITS:
+            iunit = "days"
+        est = max(2, min(480, int(ai_res.get("estimated_minutes", fallback["estimated_minutes"]) or 20)))
+        prio = max(1, min(4, int(ai_res.get("priority", 3) or 3)))
+        miss = ai_res.get("miss_behavior", "reset_streak" if sec == "habits" else "rollover")
+        if miss not in VALID_MISS_BEHAVIORS:
+            miss = "reset_streak" if sec == "habits" else "rollover"
+        subs = [str(s).strip() for s in (ai_res.get("subtasks") or []) if str(s).strip()][:5]
+        wds = [int(w) for w in (ai_res.get("weekdays") or []) if str(w).isdigit() and 0 <= int(w) <= 6]
+
+        return {
+            "section": sec,
+            "schedule_type": stype,
+            "times_per_day": tpd,
+            "interval_value": ival,
+            "interval_unit": iunit,
+            "weekdays": sorted(set(wds)),
+            "estimated_minutes": est,
+            "priority": prio,
+            "points": default_points_for_task(sec, prio, est, ival, iunit),
+            "miss_behavior": miss,
+            "weekend_preferred": bool(ai_res.get("weekend_preferred", sec == "house")),
+            "outdoor": bool(ai_res.get("outdoor", False)),
+            "subtasks": subs,
+            "rationale": str(ai_res.get("rationale") or fallback["rationale"]).strip(),
+            "ai_powered": True,
+        }
+    except Exception as e:
+        logger.debug(f"AI task suggest fallback used: {e}")
+        return fallback
+
+
+def ai_suggest_weekend_plan():
+    """Suggest Saturday / Sunday / Next Weekend chore allocation considering weather and time caps."""
+    data = get_weekend_planner_data()
+    candidates = data["candidates"]
+    weather = data["weather"]
+    sat_cap_min = int(float(data["sat_hours"]) * 60)
+    sun_cap_min = int(float(data["sun_hours"]) * 60)
+
+    # Heuristic fallback respecting weather & caps
+    def _fallback():
+        sat_ids, sun_ids, next_ids = [], [], []
+        sat_used, sun_used = 0, 0
+        sat_ok = (weather.get("saturday") or {}).get("outdoor_friendly", True)
+        sun_ok = (weather.get("sunday") or {}).get("outdoor_friendly", True)
+        for c in candidates:
+            mins = int(c.get("estimated_minutes") or 30)
+            is_out = bool(c.get("outdoor"))
+            if is_out:
+                if sat_ok and sat_used + mins <= sat_cap_min:
+                    sat_ids.append(c["id"])
+                    sat_used += mins
+                elif sun_ok and sun_used + mins <= sun_cap_min:
+                    sun_ids.append(c["id"])
+                    sun_used += mins
+                else:
+                    next_ids.append(c["id"])
+            else:
+                if sat_used + mins <= sat_cap_min:
+                    sat_ids.append(c["id"])
+                    sat_used += mins
+                elif sun_used + mins <= sun_cap_min:
+                    sun_ids.append(c["id"])
+                    sun_used += mins
+                else:
+                    next_ids.append(c["id"])
+        return {
+            "saturday": sat_ids,
+            "sunday": sun_ids,
+            "next_weekend": next_ids,
+            "summary": "Balanced overdue & priority chores within your Saturday/Sunday hour limits.",
+            "ai_powered": False,
+        }
+
+    if not candidates:
+        return {"saturday": [], "sunday": [], "next_weekend": [], "summary": "No house chores due right now.", "ai_powered": False}
+
+    try:
+        from newspaper import engine as np_engine
+        model_pref = np_engine._get_preferred_ai_model()
+        compact = [
+            {
+                "id": c["id"],
+                "title": c["title"],
+                "minutes": int(c.get("estimated_minutes") or 30),
+                "priority": c.get("priority", 3),
+                "days_overdue": c.get("days_overdue", 0),
+                "outdoor": bool(c.get("outdoor")),
+            }
+            for c in candidates[:30]
+        ]
+        prompt = f"""Plan this weekend's house chores realistically.
+Saturday budget: {sat_cap_min} minutes. Weather: {json.dumps(weather.get('saturday'))}
+Sunday budget: {sun_cap_min} minutes. Weather: {json.dumps(weather.get('sunday'))}
+
+Tasks:
+{json.dumps(compact)}
+
+Rules:
+- Put outdoor tasks on the drier/nicer weekend day if possible; if both days look rainy/stormy, push outdoor tasks to next_weekend.
+- Respect the Saturday and Sunday minute budgets and prioritize overdue/high-priority tasks.
+- Every task ID from the list should appear in exactly one of "saturday", "sunday", or "next_weekend".
+
+Return JSON:
+{{"saturday": [ids], "sunday": [ids], "next_weekend": [ids], "summary": "1-2 sentence rationale"}}"""
+        ai_res, _ = np_engine._call_gemini_json(prompt, model_name=model_pref)
+        if not isinstance(ai_res, dict):
+            return _fallback()
+        valid_ids = {c["id"] for c in candidates}
+        seen = set()
+        out = {"saturday": [], "sunday": [], "next_weekend": []}
+        for key in ("saturday", "sunday", "next_weekend"):
+            for tid in ai_res.get(key) or []:
+                if tid in valid_ids and tid not in seen:
+                    out[key].append(tid)
+                    seen.add(tid)
+        for c in candidates:
+            if c["id"] not in seen:
+                out["next_weekend"].append(c["id"])
+        out["summary"] = str(ai_res.get("summary") or "AI weekend plan ready.").strip()
+        out["ai_powered"] = True
+        return out
+    except Exception as e:
+        logger.debug(f"AI weekend plan fallback used: {e}")
+        return _fallback()
+
+
+def ai_suggest_week_plan():
+    """Suggest which work tasks stay in This Week vs Backlog based on priorities and weekly capacity."""
+    tasks = storage.load_tasks()
+    settings = storage.load_settings()
+    cap_min = int(float(settings.get("work_week_hours", 25.0)) * 60)
+    work_tasks = [t for t in tasks if t.get("section") == "work" and t.get("status") in ("active", "backlog")]
+
+    def _fallback():
+        ordered = sorted(
+            work_tasks,
+            key=lambda t: (t.get("priority", 3), t.get("due_date") or "9999-99-99", int(t.get("estimated_minutes") or 30)),
+        )
+        this_week, backlog = [], []
+        used = 0
+        for t in ordered:
+            mins = int(t.get("estimated_minutes") or 30)
+            if used + mins <= cap_min or t.get("priority", 3) == 1:
+                this_week.append(t["id"])
+                used += mins
+            else:
+                backlog.append(t["id"])
+        return {
+            "this_week": this_week,
+            "backlog": backlog,
+            "summary": f"Fit {len(this_week)} highest-priority tasks into your {settings.get('work_week_hours', 25)}h week budget.",
+            "ai_powered": False,
+        }
+
+    if not work_tasks:
+        return {"this_week": [], "backlog": [], "summary": "No work tasks to triage yet.", "ai_powered": False}
+
+    try:
+        from newspaper import engine as np_engine
+        model_pref = np_engine._get_preferred_ai_model()
+        compact = [
+            {
+                "id": t["id"],
+                "title": t["title"],
+                "priority": t.get("priority", 3),
+                "minutes": int(t.get("estimated_minutes") or 30),
+                "due_date": t.get("due_date"),
+                "current_status": t.get("status"),
+            }
+            for t in work_tasks[:40]
+        ]
+        prompt = f"""Triage work tasks for this week. Weekly capacity: {cap_min} minutes.
+Tasks: {json.dumps(compact)}
+
+Pick the highest-leverage tasks to keep in "this_week" without overloading the weekly budget, and move lower-priority/overflow tasks to "backlog".
+Return JSON:
+{{"this_week": [ids], "backlog": [ids], "summary": "1-2 sentence rationale"}}"""
+        ai_res, _ = np_engine._call_gemini_json(prompt, model_name=model_pref)
+        if not isinstance(ai_res, dict):
+            return _fallback()
+        valid_ids = {t["id"] for t in work_tasks}
+        seen = set()
+        tw, bl = [], []
+        for tid in ai_res.get("this_week") or []:
+            if tid in valid_ids and tid not in seen:
+                tw.append(tid)
+                seen.add(tid)
+        for tid in ai_res.get("backlog") or []:
+            if tid in valid_ids and tid not in seen:
+                bl.append(tid)
+                seen.add(tid)
+        for t in work_tasks:
+            if t["id"] not in seen:
+                bl.append(t["id"])
+        return {
+            "this_week": tw,
+            "backlog": bl,
+            "summary": str(ai_res.get("summary") or "AI weekly triage ready.").strip(),
+            "ai_powered": True,
+        }
+    except Exception as e:
+        logger.debug(f"AI week plan fallback used: {e}")
+        return _fallback()
+
+
+def seed_starter_tasks():
+    """Populate clean sample tasks and a sample work project if empty (or on user request)."""
+    today = storage.get_today_date()
+    today_str = today.isoformat()
+    sat, _ = upcoming_weekend_dates(today)
+
+    projects = storage.load_projects()
+    existing_proj_names = {p.get("name", "").lower() for p in projects}
+    q4_proj_id = None
+    for p in projects:
+        if p.get("name", "").lower() == "core priorities":
+            q4_proj_id = p["id"]
+    if not q4_proj_id:
+        proj = create_project({"name": "Core Priorities", "color": "#38bdf8"})
+        q4_proj_id = proj["id"]
+
+    existing_titles = {t.get("title", "").lower() for t in storage.load_tasks()}
+    samples = [
+        {
+            "title": "Brush teeth",
+            "section": "habits",
+            "schedule_type": "daily",
+            "times_per_day": 2,
+            "time_of_day": "morning",
+            "estimated_minutes": 3,
+            "points": 10,
+            "miss_behavior": "reset_streak",
+        },
+        {
+            "title": "Morning stretch & mobility",
+            "section": "habits",
+            "schedule_type": "daily",
+            "times_per_day": 1,
+            "time_of_day": "morning",
+            "estimated_minutes": 10,
+            "points": 10,
+            "miss_behavior": "reset_streak",
+        },
+        {
+            "title": "Clean toilets",
+            "section": "house",
+            "schedule_type": "after_completion",
+            "interval_value": 30,
+            "interval_unit": "days",
+            "estimated_minutes": 20,
+            "weekend_preferred": True,
+            "due_date": sat.isoformat(),
+            "subtasks": ["Spray & scrub bowls", "Wipe seats and bases", "Quick floor wipe"],
+        },
+        {
+            "title": "Yard & outdoor tidy",
+            "section": "house",
+            "schedule_type": "after_completion",
+            "interval_value": 14,
+            "interval_unit": "days",
+            "estimated_minutes": 45,
+            "weekend_preferred": True,
+            "outdoor": True,
+            "due_date": sat.isoformat(),
+        },
+        {
+            "title": "Put up Christmas decorations",
+            "section": "house",
+            "schedule_type": "one_off",
+            "estimated_minutes": 90,
+            "weekend_preferred": True,
+            "outdoor": True,
+            "due_date": sat.isoformat(),
+            "subtasks": ["Pull bins from storage", "String exterior lights", "Set up indoor tree"],
+        },
+        {
+            "title": "Finalize weekly project status update",
+            "section": "work",
+            "project_id": q4_proj_id,
+            "schedule_type": "one_off",
+            "priority": 1,
+            "estimated_minutes": 45,
+            "due_date": today_str,
+            "planned_day": today_str,
+            "subtasks": ["Collect blockers & metrics", "Draft executive bullets", "Send update to team"],
+        },
+        {
+            "title": "Review backlog & archive stale tickets",
+            "section": "work",
+            "project_id": q4_proj_id,
+            "schedule_type": "one_off",
+            "priority": 3,
+            "estimated_minutes": 30,
+            "status": "backlog",
+        },
+    ]
+
+    added = 0
+    for s in samples:
+        if s["title"].lower() not in existing_titles:
+            create_task(s)
+            added += 1
+    return added
