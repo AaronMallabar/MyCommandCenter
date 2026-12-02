@@ -1,0 +1,474 @@
+/* Suite Companion Floating Widget */
+#suite-companion-root {
+    position: fixed;
+    left: 1rem;
+    bottom: 1rem;
+    z-index: 65;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    pointer-events: none;
+}
+
+#suite-companion-root * {
+    box-sizing: border-box;
+}
+
+.companion-bubble,
+.companion-avatar-btn,
+.companion-pill-btn,
+.companion-popover {
+    pointer-events: auto;
+}
+
+/* Speech Bubble Nudge */
+.companion-bubble {
+    max-width: 270px;
+    background: rgba(15, 23, 42, 0.94);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    border-radius: 0.95rem 0.95rem 0.95rem 0.25rem;
+    padding: 0.6rem 0.78rem;
+    color: #f8fafc;
+    font-size: 0.8rem;
+    line-height: 1.4;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    position: relative;
+    animation: companionFadeIn 0.25s ease;
+}
+
+.companion-bubble-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.45rem;
+}
+
+.companion-bubble-close {
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    font-size: 0.85rem;
+    line-height: 1;
+    padding: 0 0.15rem;
+}
+
+.companion-bubble-close:hover {
+    color: #f8fafc;
+}
+
+.companion-bubble-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin-top: 0.45rem;
+}
+
+.companion-nudge-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.22rem 0.6rem;
+    border-radius: 999px;
+    background: rgba(74, 222, 128, 0.16);
+    border: 1px solid rgba(74, 222, 128, 0.35);
+    color: #86efac;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.companion-nudge-next {
+    border: none;
+    background: rgba(255, 255, 255, 0.06);
+    color: #94a3b8;
+    font-size: 0.72rem;
+    padding: 0.22rem 0.5rem;
+    border-radius: 999px;
+    cursor: pointer;
+}
+
+.companion-nudge-next:hover {
+    color: #f8fafc;
+}
+
+/* Avatar Stage */
+.companion-stage {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 0.45rem;
+}
+
+.companion-avatar-btn {
+    position: relative;
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(148, 163, 184, 0.28);
+    background: radial-gradient(circle at 30% 25%, rgba(56, 189, 248, 0.18), rgba(15, 23, 42, 0.92));
+    backdrop-filter: blur(10px);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
+    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.companion-avatar-btn:hover {
+    transform: translateY(-2px) scale(1.04);
+    border-color: rgba(74, 222, 128, 0.6);
+}
+
+.companion-avatar-btn.mood-celebrating {
+    border-color: rgba(74, 222, 128, 0.65);
+    box-shadow: 0 0 22px rgba(74, 222, 128, 0.32);
+}
+
+.companion-avatar-btn.mood-sad,
+.companion-avatar-btn.mood-overwhelmed {
+    border-color: rgba(248, 113, 113, 0.5);
+}
+
+.companion-avatar-btn.mood-hungry,
+.companion-avatar-btn.mood-overeaten {
+    border-color: rgba(245, 158, 11, 0.55);
+}
+
+.companion-svg {
+    width: 56px;
+    height: 56px;
+    overflow: visible;
+    animation: companionBob 3.2s ease-in-out infinite;
+}
+
+.companion-avatar-btn.mood-celebrating .companion-svg {
+    animation: companionBounce 1.4s ease-in-out infinite;
+}
+
+.companion-avatar-btn.mood-tired .companion-svg {
+    animation: companionBob 5s ease-in-out infinite;
+}
+
+.companion-avatar-btn.pet-pop .companion-svg {
+    animation: companionPetPop 0.55s ease;
+}
+
+.companion-particle {
+    position: absolute;
+    top: -6px;
+    right: -4px;
+    font-size: 0.95rem;
+    pointer-events: none;
+    animation: companionFloat 2.2s ease-in-out infinite;
+}
+
+.companion-heart-burst {
+    position: absolute;
+    top: -12px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 1rem;
+    pointer-events: none;
+    animation: companionHeartUp 0.9s ease-out forwards;
+}
+
+.companion-name-tag {
+    position: absolute;
+    bottom: -7px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #0f172a;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: #e2e8f0;
+    font-size: 0.64rem;
+    font-weight: 700;
+    padding: 0.08rem 0.42rem;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+/* Minimized Pill */
+.companion-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    padding: 0.4rem 0.72rem;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(15, 23, 42, 0.92);
+    backdrop-filter: blur(10px);
+    color: #f8fafc;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+}
+
+/* Popover Card */
+.companion-popover {
+    width: 315px;
+    max-width: calc(100vw - 2rem);
+    background: rgba(15, 23, 42, 0.97);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    border-radius: 1.05rem;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.62);
+    overflow: hidden;
+    color: #f8fafc;
+    animation: companionFadeIn 0.2s ease;
+}
+
+.companion-pop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.75rem 0.9rem;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.companion-pop-title {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-weight: 700;
+    font-size: 0.92rem;
+}
+
+.companion-mood-badge {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.14rem 0.48rem;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    color: #7dd3fc;
+}
+
+.companion-pop-tabs {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.35rem 0.7rem 0;
+}
+
+.companion-pop-tab {
+    flex: 1;
+    padding: 0.38rem 0.5rem;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: #94a3b8;
+    font-family: inherit;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.companion-pop-tab.active {
+    color: #4ade80;
+    border-bottom-color: #4ade80;
+}
+
+.companion-pop-body {
+    padding: 0.8rem 0.9rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    max-height: 62vh;
+    overflow-y: auto;
+}
+
+.comp-meter {
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+}
+
+.comp-meter-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.74rem;
+    color: #cbd5e1;
+}
+
+.comp-meter-row span:last-child {
+    color: #94a3b8;
+}
+
+.comp-track {
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    overflow: hidden;
+}
+
+.comp-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s ease;
+}
+
+.comp-fill-energy { background: linear-gradient(90deg, #38bdf8, #818cf8); }
+.comp-fill-fuel { background: linear-gradient(90deg, #f59e0b, #4ade80); }
+.comp-fill-fuel-over { background: linear-gradient(90deg, #f59e0b, #f87171); }
+.comp-fill-tasks { background: linear-gradient(90deg, #10b981, #4ade80); }
+
+.comp-actions-row {
+    display: flex;
+    gap: 0.45rem;
+}
+
+.comp-btn {
+    flex: 1;
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.6rem;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(255, 255, 255, 0.06);
+    color: #f8fafc;
+    font-family: inherit;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.comp-btn:hover {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.4);
+}
+
+.comp-btn-primary {
+    background: linear-gradient(135deg, #4ade80, #10b981);
+    color: #052e16;
+    border: none;
+}
+
+.comp-form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+}
+
+.comp-form-group label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #94a3b8;
+}
+
+.comp-form-group input[type="text"],
+.comp-form-group input[type="number"],
+.comp-form-group select {
+    width: 100%;
+    padding: 0.42rem 0.58rem;
+    border-radius: 0.55rem;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    background: rgba(30, 41, 59, 0.85);
+    color: #f8fafc;
+    font-family: inherit;
+    font-size: 0.82rem;
+}
+
+.comp-animal-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.35rem;
+}
+
+.comp-animal-btn {
+    padding: 0.42rem 0.2rem;
+    border-radius: 0.6rem;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(30, 41, 59, 0.55);
+    color: #f8fafc;
+    font-size: 1.15rem;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.1rem;
+}
+
+.comp-animal-btn span {
+    font-size: 0.6rem;
+    color: #94a3b8;
+}
+
+.comp-animal-btn.active {
+    border-color: #4ade80;
+    background: rgba(74, 222, 128, 0.16);
+}
+
+.comp-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    color: #e2e8f0;
+}
+
+.comp-toggle-row input {
+    accent-color: #4ade80;
+    width: 15px;
+    height: 15px;
+}
+
+/* Mobile positioning: lift cleanly above Task Manager bottom tab bar */
+@media (max-width: 768px) {
+    #suite-companion-root {
+        left: 0.75rem;
+        bottom: 0.8rem;
+    }
+
+    #suite-companion-root.has-bottom-nav {
+        bottom: calc(4.6rem + env(safe-area-inset-bottom));
+    }
+
+    .companion-avatar-btn {
+        width: 58px;
+        height: 58px;
+    }
+
+    .companion-svg {
+        width: 48px;
+        height: 48px;
+    }
+
+    .companion-bubble {
+        max-width: 220px;
+        font-size: 0.76rem;
+    }
+}
+
+@keyframes companionBob {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-3px); }
+}
+
+@keyframes companionBounce {
+    0%, 100% { transform: translateY(0) scale(1); }
+    45% { transform: translateY(-6px) scale(1.04); }
+}
+
+@keyframes companionPetPop {
+    0% { transform: scale(1); }
+    35% { transform: scale(1.18) rotate(-6deg); }
+    70% { transform: scale(0.96) rotate(4deg); }
+    100% { transform: scale(1); }
+}
+
+@keyframes companionFloat {
+    0%, 100% { transform: translateY(0); opacity: 0.9; }
+    50% { transform: translateY(-5px); opacity: 1; }
+}
+
+@keyframes companionHeartUp {
+    0% { opacity: 1; transform: translate(-50%, 0) scale(0.8); }
+    100% { opacity: 0; transform: translate(-50%, -26px) scale(1.3); }
+}
+
+@keyframes companionFadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+}

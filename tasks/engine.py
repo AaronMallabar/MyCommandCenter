@@ -302,6 +302,11 @@ def normalize_task(raw, existing=None):
     if not title:
         raise ValueError("Task title is required")
 
+    try:
+        sort_order = int(raw.get("sort_order", base.get("sort_order", 1000)))
+    except (TypeError, ValueError):
+        sort_order = 1000
+
     return {
         "id": str(base.get("id") or f"t_{uuid.uuid4().hex[:10]}"),
         "title": title,
@@ -309,6 +314,7 @@ def normalize_task(raw, existing=None):
         "section": section,
         "project_id": project_id,
         "priority": priority,
+        "sort_order": sort_order,
         "estimated_minutes": estimated_minutes,
         "estimated_unit": estimated_unit,
         "points": points,
@@ -598,9 +604,13 @@ def get_planner_prompts(today=None):
     today = today or storage.get_today_date()
     wd = today.weekday()  # Mon=0 .. Sun=6
     sat, sun = upcoming_weekend_dates(today)
+    is_friday = wd == 4
     return {
         "show_weekend_prompt": wd in (3, 4),  # Thursday or Friday
         "show_week_prompt": wd in (4, 0),     # Friday or Monday
+        "show_review_prompt": wd in (4, 6),   # Friday or Sunday
+        "is_friday": is_friday,
+        "week_planner_label": "Plan Next Week" if is_friday else "Plan My Week",
         "weekend_sat": sat.isoformat(),
         "weekend_sun": sun.isoformat(),
         "weekday": wd,
@@ -643,10 +653,112 @@ def get_tasks_home_summary():
 
 def create_task(payload):
     tasks = storage.load_tasks()
-    task = normalize_task(payload)
+    data = dict(payload or {})
+    if "sort_order" not in data or data["sort_order"] is None:
+        max_order = max((int(t.get("sort_order", 0) or 0) for t in tasks), default=0)
+        data["sort_order"] = max_order + 10
+    task = normalize_task(data)
     tasks.append(task)
     storage.save_tasks(tasks)
     return task
+
+
+def reorder_tasks(ordered_ids, status_overrides=None):
+    """Persist new drag-and-drop sort_order and optional status transitions (e.g. This Week <-> Backlog)."""
+    if not isinstance(ordered_ids, list):
+        raise ValueError("ordered_ids must be a list")
+    overrides = status_overrides if isinstance(status_overrides, dict) else {}
+
+    tasks = storage.load_tasks()
+    by_id = {t.get("id"): t for t in tasks}
+    now_iso = storage.get_now_iso()
+    updated = 0
+
+    for idx, tid in enumerate(ordered_ids):
+        t = by_id.get(tid)
+        if not t:
+            continue
+        t["sort_order"] = (idx + 1) * 10
+        if tid in overrides and overrides[tid] in ("active", "backlog"):
+            new_st = overrides[tid]
+            t["status"] = new_st
+            if new_st == "backlog":
+                t["planned_day"] = None
+        t["updated_at"] = now_iso
+        updated += 1
+
+    storage.save_tasks(tasks)
+    return updated
+
+
+def get_week_review_data():
+    """Aggregate Monday-through-today accomplishments and unfinished active work for Week Review."""
+    today = storage.get_today_date()
+    week_start = today - timedelta(days=today.weekday())
+    week_start_str = week_start.isoformat()
+    today_str = today.isoformat()
+
+    tasks = storage.load_tasks()
+    completions = storage.load_completions()
+    settings = storage.load_settings()
+    hydrated = hydrate_tasks(tasks, completions, settings, today)
+
+    points_week = 0
+    total_completed = 0
+    completed_by_section = {"work": 0, "house": 0, "habits": 0}
+    completed_task_ids = set()
+
+    for offset in range((today - week_start).days + 1):
+        d_str = (week_start + timedelta(days=offset)).isoformat()
+        rec = completions.get(d_str, {}) if isinstance(completions, dict) else {}
+        points_week += int(rec.get("points", 0) or 0)
+        sec_map = rec.get("completed_sections", {}) if isinstance(rec, dict) else {}
+        for tid, sec in sec_map.items():
+            completed_task_ids.add(tid)
+            if sec in completed_by_section:
+                completed_by_section[sec] += 1
+                total_completed += 1
+
+    completed_tasks = []
+    for t in hydrated:
+        last_d = t.get("last_completed_date") or ""
+        if (last_d and week_start_str <= last_d <= today_str) or (t["id"] in completed_task_ids):
+            completed_tasks.append({
+                "id": t["id"],
+                "title": t["title"],
+                "section": t["section"],
+                "points": t.get("points", 10),
+                "estimated_minutes": t.get("estimated_minutes"),
+                "estimated_unit": t.get("estimated_unit"),
+                "last_completed_date": last_d or today_str,
+            })
+
+    completed_tasks.sort(key=lambda x: (x["last_completed_date"], x["section"]), reverse=True)
+    work_minutes_done = sum(
+        int(item.get("estimated_minutes") or 0)
+        for item in completed_tasks
+        if item["section"] == "work"
+    )
+
+    unfinished_work = [
+        t for t in hydrated
+        if t.get("section") == "work" and t.get("status") == "active" and not t.get("completed_today")
+    ]
+    unfinished_work.sort(key=lambda t: (int(t.get("sort_order", 1000) or 1000), int(t.get("priority", 3) or 3)))
+
+    active_streak, _ = compute_global_streak(completions, today)
+
+    return {
+        "week_start": week_start_str,
+        "week_end": today_str,
+        "points_week": points_week,
+        "total_completed": total_completed,
+        "completed_by_section": completed_by_section,
+        "work_minutes_done": work_minutes_done,
+        "streak": active_streak,
+        "completed_tasks": completed_tasks,
+        "unfinished_work": unfinished_work,
+    }
 
 
 def update_task(task_id, payload):

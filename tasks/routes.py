@@ -66,6 +66,22 @@ def api_create_task():
         return jsonify({"error": "Failed to create task"}), 500
 
 
+@tasks_bp.route("/api/tasks/reorder", methods=["POST"])
+@tasks_login_required
+def api_reorder_tasks():
+    payload = request.get_json(silent=True) or {}
+    ordered_ids = payload.get("ordered_ids")
+    status_overrides = payload.get("status_overrides") or {}
+    try:
+        updated = engine.reorder_tasks(ordered_ids, status_overrides=status_overrides)
+        return jsonify({"updated": updated, "state": engine.get_full_state()})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error(f"Error reordering tasks: {e}")
+        return jsonify({"error": "Failed to reorder tasks"}), 500
+
+
 @tasks_bp.route("/api/tasks/<task_id>", methods=["PUT"])
 @tasks_login_required
 def api_update_task(task_id):
@@ -192,6 +208,12 @@ def api_week_planner_apply():
         return jsonify({"error": "items must be a list"}), 400
     updated = engine.apply_week_plan(items)
     return jsonify({"updated": updated, "state": engine.get_full_state()})
+
+
+@tasks_bp.route("/api/week-review", methods=["GET"])
+@tasks_login_required
+def api_week_review():
+    return jsonify(engine.get_week_review_data())
 
 
 @tasks_bp.route("/api/ai/suggest-task", methods=["POST"])

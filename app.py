@@ -1712,6 +1712,30 @@ def get_home_summary():
         logger.error(f"Error building home summary: {e}")
         return jsonify({'error': str(e)}), 500
 
+@app.route('/api/companion', methods=['GET'])
+@login_required
+def get_companion_api():
+    """Return Suite Companion mood, fitness/nutrition/task bars, and nudges."""
+    try:
+        import companion
+        return jsonify(companion.get_companion_state())
+    except Exception as e:
+        logger.error(f"Error building companion state: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/companion/settings', methods=['PUT'])
+@login_required
+def update_companion_settings_api():
+    """Update Suite Companion animal, name, personality, and preferences."""
+    try:
+        import companion
+        payload = request.get_json(silent=True) or {}
+        companion.save_companion_settings(payload)
+        return jsonify(companion.get_companion_state())
+    except Exception as e:
+        logger.error(f"Error updating companion settings: {e}")
+        return jsonify({'error': str(e)}), 500
+
 _LIVE_MODELS_CACHE = {'timestamp': 0, 'models': None}
 
 BASE_AVAILABLE_MODELS = [

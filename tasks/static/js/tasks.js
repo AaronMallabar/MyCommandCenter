@@ -6,7 +6,7 @@
     let activeTab = "today";
     let houseFilter = "all";
     let workProjectFilter = "all";
-    let workStatusFilter = "active";
+    let showBacklog = true;
     let completedTrayOpen = false;
     let expandedSubtasks = new Set();
 
@@ -220,15 +220,18 @@
     function renderPlannerBanner() {
         const slot = document.getElementById("planner-banner-slot");
         const p = appState.planner_prompts || {};
-        if (!p.show_weekend_prompt && !p.show_week_prompt) {
+        if (!p.show_weekend_prompt && !p.show_week_prompt && !p.show_review_prompt) {
             slot.innerHTML = "";
             return;
         }
+        const weekBtnLabel = escapeHtml(p.week_planner_label || "Plan My Week");
         let msg = "";
-        if (p.show_weekend_prompt && p.show_week_prompt) {
-            msg = "<strong>Weekly &amp; Weekend Check-in:</strong> Triage next week's work priorities or map out your weekend chores.";
+        if (p.is_friday) {
+            msg = "<strong>Friday Wrap-Up:</strong> Review what you accomplished this week, plan next week's priorities, or map out weekend chores.";
         } else if (p.show_weekend_prompt) {
             msg = "<strong>Weekend Approaching:</strong> Ready to plan realistic chores around the weekend weather?";
+        } else if (p.show_review_prompt) {
+            msg = "<strong>Weekly Review:</strong> Look back at your wins and tidy up unfinished work before Monday.";
         } else {
             msg = "<strong>Work Week Planning:</strong> Review priorities, check time estimates, and push overflow to Backlog.";
         }
@@ -237,8 +240,9 @@
             <div class="planner-banner">
                 <div class="planner-banner-text">${msg}</div>
                 <div class="planner-banner-actions">
+                    ${p.show_review_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekReview()">🧾 Review Week</button>` : ""}
+                    ${p.show_week_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">📅 ${weekBtnLabel}</button>` : ""}
                     ${p.show_weekend_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekendPlanner()">☀️ Plan My Weekend</button>` : ""}
-                    ${p.show_week_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">📅 Plan My Week</button>` : ""}
                 </div>
             </div>
         `;
@@ -261,8 +265,9 @@
         return appState.projects.find((p) => p.id === pid) || null;
     }
 
-    function renderTaskCard(task) {
+    function renderTaskCard(task, opts = {}) {
         const done = !!task.completed_today;
+        const draggable = !!(opts && opts.draggable && !done);
         const tpd = Math.max(1, Number(task.times_per_day || 1));
         const count = Number(task.today_count || 0);
         const partial = !done && count > 0;
@@ -341,8 +346,9 @@
         const clickDelta = done ? -1 : 1;
 
         return `
-            <div class="task-card ${done ? "is-done" : ""} ${task.is_overdue ? "is-overdue" : ""}">
+            <div class="task-card ${done ? "is-done" : ""} ${task.is_overdue ? "is-overdue" : ""}" data-task-id="${task.id}">
                 <div class="task-row">
+                    ${draggable ? `<span class="drag-handle" title="Drag to prioritize" aria-label="Drag to reorder">⋮⋮</span>` : ""}
                     <button type="button" class="check-btn ${done ? "done" : partial ? "partial" : ""}"
                         onclick="handleCheckTap('${task.id}', ${clickDelta})"
                         title="${done ? "Undo completion" : "Check off"}">
@@ -436,7 +442,7 @@
                     <div class="group-title"><span>🔁</span> Daily Habits</div>
                     <div class="group-count">${habits.length} left</div>
                 </div>
-                <div class="task-list">${habits.map(renderTaskCard).join("")}</div>
+                <div class="task-list">${habits.map((t) => renderTaskCard(t)).join("")}</div>
             `;
         }
 
@@ -446,7 +452,7 @@
                     <div class="group-title"><span>🏡</span> House &amp; Personal</div>
                     <div class="group-count">${house.length} planned/due</div>
                 </div>
-                <div class="task-list">${house.map(renderTaskCard).join("")}</div>
+                <div class="task-list">${house.map((t) => renderTaskCard(t)).join("")}</div>
             `;
         }
 
@@ -456,7 +462,7 @@
                     <div class="group-title"><span>💼</span> Work Focus</div>
                     <div class="group-count">${work.length} queued</div>
                 </div>
-                <div class="task-list">${work.map(renderTaskCard).join("")}</div>
+                <div class="task-list">${work.map((t) => renderTaskCard(t)).join("")}</div>
             `;
         }
 
@@ -466,7 +472,7 @@
                     <span>✅ Completed Today (${completed.length})</span>
                     <span>${completedTrayOpen ? "▲ Hide" : "▼ Show"}</span>
                 </button>
-                ${completedTrayOpen ? `<div class="task-list" style="margin-top:0.55rem;">${completed.map(renderTaskCard).join("")}</div>` : ""}
+                ${completedTrayOpen ? `<div class="task-list" style="margin-top:0.55rem;">${completed.map((t) => renderTaskCard(t)).join("")}</div>` : ""}
             `;
         }
 
@@ -497,7 +503,7 @@
             if (list.length > 0) {
                 html += `
                     <div class="group-header"><div class="group-title">${g.label}</div><div class="group-count">${list.length}</div></div>
-                    <div class="task-list">${list.map(renderTaskCard).join("")}</div>
+                    <div class="task-list">${list.map((t) => renderTaskCard(t)).join("")}</div>
                 `;
             }
         });
@@ -517,6 +523,7 @@
 
         filtered.sort((a, b) => {
             if (a.completed_today !== b.completed_today) return a.completed_today ? 1 : -1;
+            if ((a.sort_order ?? 1000) !== (b.sort_order ?? 1000)) return (a.sort_order ?? 1000) - (b.sort_order ?? 1000);
             if (a.is_overdue !== b.is_overdue) return a.is_overdue ? -1 : 1;
             return (a.effective_date || "9999-99-99").localeCompare(b.effective_date || "9999-99-99");
         });
@@ -540,39 +547,48 @@
                 "house"
             );
         } else {
-            html += `<div class="task-list">${filtered.map(renderTaskCard).join("")}</div>`;
+            html += `<div class="task-list" data-drop-zone="house">${filtered.map((t) => renderTaskCard(t, { draggable: true })).join("")}</div>`;
         }
         container.innerHTML = html;
     }
 
     function renderWorkView(container) {
         const projects = appState.projects || [];
+        const prompts = appState.planner_prompts || {};
         const allWork = (appState.tasks || []).filter((t) => t.section === "work" && (t.status === "active" || t.status === "backlog"));
 
-        let filtered = allWork.filter((t) => t.status === workStatusFilter);
+        let scoped = allWork;
         if (workProjectFilter !== "all") {
-            filtered = filtered.filter((t) => t.project_id === workProjectFilter);
+            scoped = scoped.filter((t) => t.project_id === workProjectFilter);
         }
-        filtered.sort((a, b) => {
+
+        const sortWork = (a, b) => {
             if (a.completed_today !== b.completed_today) return a.completed_today ? 1 : -1;
+            if ((a.sort_order ?? 1000) !== (b.sort_order ?? 1000)) return (a.sort_order ?? 1000) - (b.sort_order ?? 1000);
             if ((a.priority || 3) !== (b.priority || 3)) return (a.priority || 3) - (b.priority || 3);
             return (a.effective_date || "9999-99-99").localeCompare(b.effective_date || "9999-99-99");
-        });
+        };
 
-        const totalEstMins = filtered
+        const thisWeekTasks = scoped.filter((t) => t.status === "active").sort(sortWork);
+        const backlogTasks = scoped.filter((t) => t.status === "backlog").sort(sortWork);
+
+        const thisWeekMins = thisWeekTasks
             .filter((t) => !t.completed_today)
             .reduce((acc, t) => acc + Number(t.estimated_minutes || 0), 0);
+        const backlogMins = backlogTasks.reduce((acc, t) => acc + Number(t.estimated_minutes || 0), 0);
+        const weekPlannerLabel = escapeHtml(prompts.week_planner_label || "Plan My Week");
 
         let html = `
             <div class="section-toolbar">
                 <div class="filter-pills">
-                    <button type="button" class="filter-pill ${workStatusFilter === "active" ? "active" : ""}" onclick="setWorkStatus('active')">Active</button>
-                    <button type="button" class="filter-pill ${workStatusFilter === "backlog" ? "active" : ""}" onclick="setWorkStatus('backlog')">Backlog</button>
-                    <span class="badge" style="padding:0.35rem 0.65rem;">⏱ Est: ${formatMinutes(totalEstMins)}</span>
+                    <button type="button" class="filter-pill" onclick="openProjectModal()">+ Project</button>
+                    <button type="button" class="filter-pill ${showBacklog ? "active" : ""}" onclick="toggleShowBacklog()">
+                        ${showBacklog ? "Hide Backlog" : `Show Backlog (${backlogTasks.length})`}
+                    </button>
                 </div>
                 <div class="filter-pills">
-                    <button type="button" class="filter-pill" onclick="openProjectModal()">+ Project</button>
-                    <button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">📅 Plan My Week</button>
+                    <button type="button" class="cta-planner-btn" onclick="openWeekReview()">🧾 Review Week</button>
+                    <button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">📅 ${weekPlannerLabel}</button>
                 </div>
             </div>
             <div class="filter-pills" style="margin-bottom:0.85rem;">
@@ -586,15 +602,42 @@
             </div>
         `;
 
-        if (filtered.length === 0) {
+        if (scoped.length === 0) {
             html += renderEmptyStarter(
-                workStatusFilter === "backlog" ? "Backlog is empty" : "No active work tasks",
-                "Create project lists, set P1–P4 priorities, break down work with subtasks, and estimate durations.",
+                "No work tasks yet",
+                "Create project lists, set P1–P4 priorities, drag tasks to reorder, and estimate durations.",
                 "work"
             );
-        } else {
-            html += `<div class="task-list">${filtered.map(renderTaskCard).join("")}</div>`;
+            container.innerHTML = html;
+            return;
         }
+
+        html += `
+            <div class="group-header">
+                <div class="group-title"><span>📅</span> This Week (${thisWeekTasks.length})</div>
+                <div class="group-count">⏱ ${formatMinutes(thisWeekMins)}</div>
+            </div>
+            <div class="task-list" data-drop-zone="work-active">
+                ${thisWeekTasks.length > 0
+                    ? thisWeekTasks.map((t) => renderTaskCard(t, { draggable: true })).join("")
+                    : `<div class="hint-txt" style="padding:0.75rem;border:1px dashed var(--border-soft);border-radius:0.85rem;text-align:center;">Drag tasks up from Backlog or tap + to add work for this week.</div>`}
+            </div>
+        `;
+
+        if (showBacklog) {
+            html += `
+                <div class="group-header" style="margin-top:1.35rem;">
+                    <div class="group-title"><span>📥</span> Backlog (${backlogTasks.length})</div>
+                    <div class="group-count">⏱ ${formatMinutes(backlogMins)}</div>
+                </div>
+                <div class="task-list" data-drop-zone="work-backlog">
+                    ${backlogTasks.length > 0
+                        ? backlogTasks.map((t) => renderTaskCard(t, { draggable: true })).join("")
+                        : `<div class="hint-txt" style="padding:0.75rem;border:1px dashed var(--border-soft);border-radius:0.85rem;text-align:center;">Backlog is clear. Drag tasks here to defer them.</div>`}
+                </div>
+            `;
+        }
+
         container.innerHTML = html;
     }
 
@@ -692,7 +735,7 @@
 
     // Actions
     window.setHouseFilter = (f) => { houseFilter = f; renderActiveTab(); };
-    window.setWorkStatus = (s) => { workStatusFilter = s; renderActiveTab(); };
+    window.toggleShowBacklog = () => { showBacklog = !showBacklog; renderActiveTab(); };
     window.setWorkProject = (p) => { workProjectFilter = p; renderActiveTab(); };
     window.toggleCompletedTray = () => { completedTrayOpen = !completedTrayOpen; renderActiveTab(); };
     window.toggleSubtaskDrawer = (tid) => {
@@ -709,6 +752,7 @@
             });
             appState = res.state;
             renderAll();
+            if (window.refreshCompanion) window.refreshCompanion();
             if (res.celebrate) {
                 playChime(true);
                 launchConfetti();
@@ -943,6 +987,7 @@
             appState = res.state;
             closeModal("task-modal");
             renderAll();
+            if (window.refreshCompanion) window.refreshCompanion();
             showToast(taskId ? "Task updated" : "Task added");
         } catch (e) {
             showToast(e.message);
@@ -957,6 +1002,7 @@
             appState = res.state;
             closeModal("task-modal");
             renderAll();
+            if (window.refreshCompanion) window.refreshCompanion();
             showToast("Task deleted");
         } catch (e) {
             showToast(e.message);
@@ -985,6 +1031,7 @@
             appState = res.state;
             closeModal("push-modal");
             renderAll();
+            if (window.refreshCompanion) window.refreshCompanion();
             showToast("Task rescheduled");
         } catch (e) {
             showToast(e.message);
@@ -1149,6 +1196,11 @@
 
     // Work Week Planner Modal
     window.openWeekPlanner = function () {
+        const prompts = (appState && appState.planner_prompts) || {};
+        const titleEl = document.getElementById("week-modal-title");
+        if (titleEl) {
+            titleEl.textContent = prompts.is_friday ? "📅 Plan Next Week (Work)" : "📅 Plan My Week (Work)";
+        }
         const workTasks = (appState.tasks || []).filter(
             (t) => t.section === "work" && (t.status === "active" || t.status === "backlog") && !t.completed_today
         );
@@ -1266,6 +1318,224 @@
         }
     };
 
+    // Review Week Modal
+    window.openWeekReview = async function () {
+        document.getElementById("review-modal").classList.remove("hidden");
+        const body = document.getElementById("review-modal-body");
+        body.innerHTML = `<div class="loading-state">Crunching your week...</div>`;
+        try {
+            const rev = await apiFetch("/tasks/api/week-review");
+            renderWeekReviewBody(rev);
+        } catch (e) {
+            body.innerHTML = `<div class="empty-state"><p>${escapeHtml(e.message)}</p></div>`;
+        }
+    };
+
+    function renderWeekReviewBody(rev) {
+        const body = document.getElementById("review-modal-body");
+        const doneList = rev.completed_tasks || [];
+        const unfinished = rev.unfinished_work || [];
+        const prompts = (appState && appState.planner_prompts) || {};
+        const nextLabel = escapeHtml(prompts.week_planner_label || "Plan Next Week");
+
+        const doneHtml = doneList.length > 0
+            ? doneList.map((item) => `
+                <div class="review-done-row">
+                    <span>✓ ${escapeHtml(item.title)}</span>
+                    <span class="badge badge-pts">${escapeHtml(item.section)} · +${item.points} pts</span>
+                </div>
+            `).join("")
+            : `<p class="hint-txt">No completions logged yet this week.</p>`;
+
+        const unfinishedHtml = unfinished.length > 0
+            ? unfinished.map((t) => `
+                <div class="planner-row">
+                    <div class="planner-row-info">
+                        <div class="planner-row-title">${escapeHtml(t.title)}</div>
+                        <div class="task-meta" style="margin-top:0.2rem;">
+                            <span class="badge badge-p${t.priority || 3}">P${t.priority || 3}</span>
+                            ${t.estimated_minutes ? `<span class="badge">⏱ ${formatTaskEstimate(t)}</span>` : ""}
+                        </div>
+                    </div>
+                    <button type="button" class="btn-secondary" style="padding:0.35rem 0.7rem;font-size:0.78rem;" onclick="reviewPushToBacklog('${t.id}')">
+                        📥 Move to Backlog
+                    </button>
+                </div>
+            `).join("")
+            : `<p class="hint-txt">Zero unfinished active work tasks — clean slate!</p>`;
+
+        body.innerHTML = `
+            <div class="hint-txt">${formatDisplayDate(rev.week_start)} – ${formatDisplayDate(rev.week_end)}</div>
+            <div class="review-kpi-row">
+                <div class="stat-kpi">
+                    <div class="stat-kpi-label">Week Points</div>
+                    <div class="stat-kpi-val">${rev.points_week || 0}</div>
+                </div>
+                <div class="stat-kpi">
+                    <div class="stat-kpi-label">Tasks Done</div>
+                    <div class="stat-kpi-val">${rev.total_completed || 0}</div>
+                </div>
+                <div class="stat-kpi">
+                    <div class="stat-kpi-label">Work Knocked Out</div>
+                    <div class="stat-kpi-val">${formatMinutes(rev.work_minutes_done || 0)}</div>
+                </div>
+                <div class="stat-kpi">
+                    <div class="stat-kpi-label">Active Streak</div>
+                    <div class="stat-kpi-val">🔥 ${rev.streak || 0}d</div>
+                </div>
+            </div>
+
+            <div class="review-section-title">✅ Completed This Week (${doneList.length})</div>
+            <div class="task-list">${doneHtml}</div>
+
+            <div class="review-section-title">💼 Still Active in Work (${unfinished.length})</div>
+            <div class="task-list">${unfinishedHtml}</div>
+
+            <div class="modal-footer">
+                <div class="modal-footer-right">
+                    <button type="button" class="btn-secondary" onclick="closeModal('review-modal')">Close</button>
+                    <button type="button" class="btn-primary" onclick="closeModal('review-modal');openWeekPlanner();">📅 ${nextLabel} →</button>
+                </div>
+            </div>
+        `;
+    }
+
+    window.reviewPushToBacklog = async function (taskId) {
+        try {
+            const res = await apiFetch(`/tasks/api/tasks/${taskId}/push`, {
+                method: "POST",
+                body: { target: "backlog" },
+            });
+            appState = res.state;
+            renderAll();
+            await openWeekReview();
+            showToast("Moved to Backlog");
+        } catch (e) {
+            showToast(e.message);
+        }
+    };
+
+    // Cross-Device Pointer Drag & Drop for Task Prioritization
+    let dragState = null;
+
+    function initDragAndDrop() {
+        document.addEventListener("pointerdown", (e) => {
+            const handle = e.target.closest(".drag-handle");
+            if (!handle) return;
+            const card = handle.closest(".task-card");
+            const originList = card && card.closest(".task-list[data-drop-zone]");
+            if (!card || !originList) return;
+
+            e.preventDefault();
+            const startZone = originList.dataset.dropZone;
+            dragState = {
+                card,
+                taskId: card.dataset.taskId,
+                originList,
+                startZone,
+                initialOrder: getListSignature(),
+            };
+            card.classList.add("dragging");
+            document.body.style.userSelect = "none";
+        });
+
+        document.addEventListener("pointermove", (e) => {
+            if (!dragState) return;
+            e.preventDefault();
+
+            const elBelow = document.elementFromPoint(e.clientX, e.clientY);
+            const hoverList = elBelow && elBelow.closest(".task-list[data-drop-zone]");
+            document.querySelectorAll(".task-list.drag-over-zone").forEach((l) => l.classList.remove("drag-over-zone"));
+
+            if (hoverList && isCompatibleZone(dragState.startZone, hoverList.dataset.dropZone)) {
+                hoverList.classList.add("drag-over-zone");
+                const afterEl = getDragAfterElement(hoverList, e.clientY, dragState.card);
+                if (afterEl == null) {
+                    hoverList.appendChild(dragState.card);
+                } else {
+                    hoverList.insertBefore(dragState.card, afterEl);
+                }
+            }
+        }, { passive: false });
+
+        const finishDrag = async () => {
+            if (!dragState) return;
+            const { card, taskId, startZone } = dragState;
+            dragState = null;
+            card.classList.remove("dragging");
+            document.body.style.userSelect = "";
+            document.querySelectorAll(".task-list.drag-over-zone").forEach((l) => l.classList.remove("drag-over-zone"));
+
+            const finalList = card.closest(".task-list[data-drop-zone]");
+            const endZone = finalList ? finalList.dataset.dropZone : startZone;
+
+            // Collect ordered IDs from relevant drop zones in DOM order
+            const zonesToCollect = startZone.startsWith("work-")
+                ? ["work-active", "work-backlog"]
+                : [startZone];
+
+            const orderedIds = [];
+            zonesToCollect.forEach((z) => {
+                const listEl = document.querySelector(`.task-list[data-drop-zone="${z}"]`);
+                if (!listEl) return;
+                listEl.querySelectorAll(".task-card[data-task-id]").forEach((c) => {
+                    orderedIds.push(c.dataset.taskId);
+                });
+            });
+
+            if (orderedIds.length === 0) return;
+
+            const statusOverrides = {};
+            if (startZone !== endZone) {
+                if (endZone === "work-active") statusOverrides[taskId] = "active";
+                else if (endZone === "work-backlog") statusOverrides[taskId] = "backlog";
+            }
+
+            try {
+                const res = await apiFetch("/tasks/api/tasks/reorder", {
+                    method: "POST",
+                    body: { ordered_ids: orderedIds, status_overrides: statusOverrides },
+                });
+                appState = res.state;
+                renderAll();
+                if (startZone !== endZone) {
+                    showToast(endZone === "work-active" ? "Moved to This Week" : "Moved to Backlog");
+                }
+            } catch (err) {
+                showToast(err.message);
+                renderAll();
+            }
+        };
+
+        document.addEventListener("pointerup", finishDrag);
+        document.addEventListener("pointercancel", finishDrag);
+    }
+
+    function isCompatibleZone(startZone, targetZone) {
+        if (startZone === targetZone) return true;
+        return startZone.startsWith("work-") && targetZone.startsWith("work-");
+    }
+
+    function getDragAfterElement(container, y, draggingCard) {
+        const siblings = Array.from(container.querySelectorAll(".task-card[data-task-id]"))
+            .filter((el) => el !== draggingCard);
+        let closest = { offset: Number.NEGATIVE_INFINITY, element: null };
+        siblings.forEach((child) => {
+            const box = child.getBoundingClientRect();
+            const offset = y - box.top - box.height / 2;
+            if (offset < 0 && offset > closest.offset) {
+                closest = { offset, element: child };
+            }
+        });
+        return closest.element;
+    }
+
+    function getListSignature() {
+        return Array.from(document.querySelectorAll(".task-card[data-task-id]"))
+            .map((c) => c.dataset.taskId)
+            .join(",");
+    }
+
     // Project Modal
     window.openProjectModal = function () {
         document.getElementById("pf-name").value = "";
@@ -1353,6 +1623,7 @@
             });
         }
 
+        initDragAndDrop();
         await loadState();
 
         if (activeTab === "stats") {
@@ -1361,5 +1632,6 @@
         const plannerParam = params.get("planner");
         if (plannerParam === "weekend") openWeekendPlanner();
         else if (plannerParam === "week") openWeekPlanner();
+        else if (plannerParam === "review") openWeekReview();
     });
 })();
