@@ -40,6 +40,30 @@
         return rem ? `${h}h ${rem}m` : `${h}h`;
     }
 
+    function formatTaskEstimate(task) {
+        const mins = parseInt((task && task.estimated_minutes) || 0, 10);
+        if (!mins || mins <= 0) return "";
+        const unit = task.estimated_unit;
+        if (unit === "days" || (!unit && mins >= 480 && mins % 240 === 0)) {
+            const d = Number((mins / 480).toFixed(2));
+            return `${d}d`;
+        }
+        return formatMinutes(mins);
+    }
+
+    function splitMinutesForInput(mins, preferredUnit) {
+        if (!mins || mins <= 0) return { val: "", unit: "hours" };
+        let unit = preferredUnit;
+        if (!["minutes", "hours", "days"].includes(unit)) {
+            if (mins >= 480 && mins % 240 === 0) unit = "days";
+            else if (mins >= 60) unit = "hours";
+            else unit = "minutes";
+        }
+        if (unit === "days") return { val: Number((mins / 480).toFixed(2)), unit: "days" };
+        if (unit === "hours") return { val: Number((mins / 60).toFixed(2)), unit: "hours" };
+        return { val: Math.round(mins), unit: "minutes" };
+    }
+
     function formatDisplayDate(isoStr) {
         if (!isoStr) return "";
         const parts = isoStr.split("-");
@@ -278,7 +302,7 @@
             }
         }
         if (task.estimated_minutes) {
-            badges.push(`<span class="badge">⏱ ${formatMinutes(task.estimated_minutes)}</span>`);
+            badges.push(`<span class="badge">⏱ ${formatTaskEstimate(task)}</span>`);
         }
         badges.push(`<span class="badge">${escapeHtml(task.schedule_label || "One-off")}</span>`);
         if (task.streak > 0 && task.section === "habits") {
@@ -744,7 +768,10 @@
     };
 
     window.toggleWeekdayBtn = (btn) => btn.classList.toggle("active");
-    window.setQuickEst = (mins) => { document.getElementById("tf-est").value = mins; };
+    window.setQuickEst = (val, unit) => {
+        document.getElementById("tf-est-val").value = val;
+        document.getElementById("tf-est-unit").value = unit || "hours";
+    };
 
     function renderDraftSubtasks() {
         const list = document.getElementById("tf-subtasks-list");
@@ -784,7 +811,9 @@
 
         document.getElementById("tf-time-of-day").value = t ? (t.time_of_day || "anytime") : "anytime";
         document.getElementById("tf-priority").value = t ? String(t.priority || 3) : "3";
-        document.getElementById("tf-est").value = t && t.estimated_minutes ? t.estimated_minutes : "";
+        const estParts = splitMinutesForInput(t ? t.estimated_minutes : null, t ? t.estimated_unit : null);
+        document.getElementById("tf-est-val").value = estParts.val;
+        document.getElementById("tf-est-unit").value = estParts.unit;
         document.getElementById("tf-points").value = t ? t.points : "";
         document.getElementById("tf-schedule").value = t ? t.schedule_type : (sec === "habits" ? "daily" : "one_off");
         document.getElementById("tf-tpd").value = t ? (t.times_per_day || 1) : 1;
@@ -839,7 +868,9 @@
             document.getElementById("tf-tpd").value = res.times_per_day || 1;
             document.getElementById("tf-ival").value = res.interval_value || 30;
             document.getElementById("tf-iunit").value = res.interval_unit || "days";
-            document.getElementById("tf-est").value = res.estimated_minutes || "";
+            const estParts = splitMinutesForInput(res.estimated_minutes, res.estimated_unit);
+            document.getElementById("tf-est-val").value = estParts.val;
+            document.getElementById("tf-est-unit").value = estParts.unit;
             document.getElementById("tf-priority").value = String(res.priority || 3);
             document.getElementById("tf-points").value = res.points || "";
             document.getElementById("tf-miss").value = res.miss_behavior || "rollover";
@@ -874,13 +905,19 @@
         const weekdays = Array.from(document.querySelectorAll("#tf-weekdays .wd-pill.active"))
             .map((b) => Number(b.dataset.wd));
 
+        const estRaw = document.getElementById("tf-est-val").value;
+        const estUnit = document.getElementById("tf-est-unit").value;
+        const unitMultiplier = estUnit === "days" ? 480 : estUnit === "hours" ? 60 : 1;
+        const estMinutes = estRaw ? Math.max(1, Math.round(Number(estRaw) * unitMultiplier)) : null;
+
         const payload = {
             title: document.getElementById("tf-title").value.trim(),
             section: sec,
             project_id: sec === "work" ? (document.getElementById("tf-project").value || null) : null,
             time_of_day: document.getElementById("tf-time-of-day").value,
             priority: Number(document.getElementById("tf-priority").value),
-            estimated_minutes: document.getElementById("tf-est").value ? Number(document.getElementById("tf-est").value) : null,
+            estimated_minutes: estMinutes,
+            estimated_unit: estUnit,
             points: document.getElementById("tf-points").value ? Number(document.getElementById("tf-points").value) : null,
             schedule_type: document.getElementById("tf-schedule").value,
             times_per_day: Number(document.getElementById("tf-tpd").value || 1),
@@ -1028,7 +1065,7 @@
                             <div class="planner-row-title">${escapeHtml(c.title)}</div>
                             <div class="task-meta" style="margin-top:0.2rem;">
                                 ${c.is_overdue ? `<span class="badge badge-overdue">Overdue ${c.days_overdue}d</span>` : ""}
-                                <span class="badge">⏱ ${formatMinutes(c.estimated_minutes || 30)}</span>
+                                <span class="badge">⏱ ${c.estimated_minutes ? formatTaskEstimate(c) : "30m"}</span>
                                 ${c.outdoor ? `<span class="badge">☀️ Outdoor</span>` : ""}
                             </div>
                         </div>
@@ -1145,7 +1182,7 @@
                             <div class="planner-row-title">${escapeHtml(t.title)}</div>
                             <div class="task-meta" style="margin-top:0.2rem;">
                                 ${proj ? `<span class="badge"><span class="proj-dot" style="background:${escapeHtml(proj.color)}"></span>${escapeHtml(proj.name)}</span>` : ""}
-                                <span class="badge">⏱ ${formatMinutes(t.estimated_minutes || 30)}</span>
+                                <span class="badge">⏱ ${t.estimated_minutes ? formatTaskEstimate(t) : "30m"}</span>
                             </div>
                         </div>
                         <div style="display:flex;align-items:center;gap:0.4rem;">

@@ -16,7 +16,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Lexend:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=1">
+    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=2">
 </head>
 <body>
     <canvas id="confetti-canvas" aria-hidden="true"></canvas>
@@ -185,8 +185,15 @@
                         </select>
                     </div>
                     <div class="form-row">
-                        <label for="tf-est">Est. Mins</label>
-                        <input type="number" id="tf-est" min="1" max="960" placeholder="e.g. 20">
+                        <label for="tf-est-val">Est. Time</label>
+                        <div class="est-input-group">
+                            <input type="number" id="tf-est-val" min="0.25" max="365" step="any" placeholder="e.g. 1.5">
+                            <select id="tf-est-unit" aria-label="Estimated time unit">
+                                <option value="minutes">min</option>
+                                <option value="hours" selected>hr</option>
+                                <option value="days">days</option>
+                            </select>
+                        </div>
                     </div>
                     <div class="form-row">
                         <label for="tf-points">Points</label>
@@ -195,12 +202,13 @@
                 </div>
 
                 <div class="quick-chips" aria-label="Quick time estimates">
-                    <button type="button" class="chip-btn" onclick="setQuickEst(5)">5m</button>
-                    <button type="button" class="chip-btn" onclick="setQuickEst(15)">15m</button>
-                    <button type="button" class="chip-btn" onclick="setQuickEst(30)">30m</button>
-                    <button type="button" class="chip-btn" onclick="setQuickEst(45)">45m</button>
-                    <button type="button" class="chip-btn" onclick="setQuickEst(60)">1h</button>
-                    <button type="button" class="chip-btn" onclick="setQuickEst(120)">2h</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(15, 'minutes')">15m</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(30, 'minutes')">30m</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(1, 'hours')">1h</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(2, 'hours')">2h</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(4, 'hours')">4h</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(1, 'days')">1d</button>
+                    <button type="button" class="chip-btn" onclick="setQuickEst(3, 'days')">3d</button>
                 </div>
 
                 <div class="form-row">
@@ -478,6 +486,6 @@
         </div>
     </div>
 
-    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=1"></script>
+    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=2"></script>
 </body>
 </html>

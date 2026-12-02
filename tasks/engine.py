@@ -126,7 +126,11 @@ def default_points_for_task(section, priority=3, estimated_minutes=None, interva
     time_bonus = 0
     if estimated_minutes:
         mins = int(estimated_minutes)
-        if mins >= 90:
+        if mins >= 480:
+            time_bonus = 30
+        elif mins >= 240:
+            time_bonus = 20
+        elif mins >= 90:
             time_bonus = 15
         elif mins >= 45:
             time_bonus = 10
@@ -180,9 +184,22 @@ def normalize_task(raw, existing=None):
     estimated_minutes = None
     if est_raw not in (None, "", "null"):
         try:
-            estimated_minutes = max(1, min(960, int(est_raw)))
+            estimated_minutes = max(1, min(28800, int(round(float(est_raw)))))
         except (TypeError, ValueError):
             estimated_minutes = None
+
+    est_unit_raw = str(raw.get("estimated_unit") or base.get("estimated_unit") or "").lower()
+    if est_unit_raw in ("minutes", "hours", "days"):
+        estimated_unit = est_unit_raw
+    elif estimated_minutes is not None:
+        if estimated_minutes >= 480 and estimated_minutes % 240 == 0:
+            estimated_unit = "days"
+        elif estimated_minutes >= 60:
+            estimated_unit = "hours"
+        else:
+            estimated_unit = "minutes"
+    else:
+        estimated_unit = "hours"
 
     try:
         times_per_day = max(1, min(20, int(raw.get("times_per_day", base.get("times_per_day", 1)))))
@@ -293,6 +310,7 @@ def normalize_task(raw, existing=None):
         "project_id": project_id,
         "priority": priority,
         "estimated_minutes": estimated_minutes,
+        "estimated_unit": estimated_unit,
         "points": points,
         "time_of_day": time_of_day,
         "schedule_type": schedule_type,
@@ -1356,7 +1374,13 @@ Return a single JSON object with these exact keys:
         iunit = ai_res.get("interval_unit", "days")
         if iunit not in VALID_UNITS:
             iunit = "days"
-        est = max(2, min(480, int(ai_res.get("estimated_minutes", fallback["estimated_minutes"]) or 20)))
+        est = max(2, min(9600, int(ai_res.get("estimated_minutes", fallback["estimated_minutes"]) or 20)))
+        if est >= 480 and est % 240 == 0:
+            est_unit = "days"
+        elif est >= 60:
+            est_unit = "hours"
+        else:
+            est_unit = "minutes"
         prio = max(1, min(4, int(ai_res.get("priority", 3) or 3)))
         miss = ai_res.get("miss_behavior", "reset_streak" if sec == "habits" else "rollover")
         if miss not in VALID_MISS_BEHAVIORS:
@@ -1372,6 +1396,7 @@ Return a single JSON object with these exact keys:
             "interval_unit": iunit,
             "weekdays": sorted(set(wds)),
             "estimated_minutes": est,
+            "estimated_unit": est_unit,
             "priority": prio,
             "points": default_points_for_task(sec, prio, est, ival, iunit),
             "miss_behavior": miss,
