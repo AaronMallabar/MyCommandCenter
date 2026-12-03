@@ -16,7 +16,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Lexend:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=3">
+    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=6">
 </head>
 <body>
     <canvas id="confetti-canvas" aria-hidden="true"></canvas>
@@ -216,6 +216,7 @@
                     <select id="tf-schedule" onchange="onScheduleTypeChange()">
                         <option value="one_off">One-off (single task)</option>
                         <option value="daily">Daily (or multiple times/day)</option>
+                        <option value="weekly_target">Weekly Target (min X/week + bonus points)</option>
                         <option value="after_completion">After Completion (chore timer resets when done)</option>
                         <option value="fixed_interval">Fixed Interval (every N days/weeks/months)</option>
                         <option value="weekdays">Specific Days of Week</option>
@@ -230,6 +231,14 @@
                     <div class="stepper-row">
                         <input type="number" id="tf-tpd" min="1" max="20" value="1">
                         <span class="hint-txt">e.g. 2 for brushing teeth morning &amp; night</span>
+                    </div>
+                </div>
+
+                <div id="sched-weekly-opts" class="sched-subpanel hidden">
+                    <label for="tf-weekly-target">Minimum times per week</label>
+                    <div class="stepper-row">
+                        <input type="number" id="tf-weekly-target" min="1" max="14" value="1">
+                        <span class="hint-txt">Extra sessions beyond your target earn bonus points!</span>
                     </div>
                 </div>
 
@@ -502,8 +511,8 @@
         </div>
     </div>
 
-    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=4"></script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/companion.css') }}?v=1">
-    <script src="{{ url_for('static', filename='js/companion.js') }}?v=1"></script>
+    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=6"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/companion.css') }}?v=2">
+    <script src="{{ url_for('static', filename='js/companion.js') }}?v=2"></script>
 </body>
 </html>

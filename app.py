@@ -1715,10 +1715,11 @@ def get_home_summary():
 @app.route('/api/companion', methods=['GET'])
 @login_required
 def get_companion_api():
-    """Return Suite Companion mood, fitness/nutrition/task bars, and nudges."""
+    """Return Suite Companion mood, fitness/nutrition/task bars, and AI nudges."""
     try:
         import companion
-        return jsonify(companion.get_companion_state())
+        refresh = request.args.get('refresh', '').lower() in ('1', 'true', 'yes')
+        return jsonify(companion.get_companion_state(force_refresh=refresh))
     except Exception as e:
         logger.error(f"Error building companion state: {e}")
         return jsonify({'error': str(e)}), 500

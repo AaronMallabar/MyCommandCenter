@@ -8,6 +8,7 @@
     let nudgeIndex = 0;
     let petIndex = 0;
     let customPetQuip = null;
+    let refreshingAi = false;
 
     const ANIMAL_META = {
         penguin: { emoji: "🐧", label: "Penguin" },
@@ -40,8 +41,10 @@
     function renderFaceOverlay(mood, mouthY = 58) {
         if (mood === "celebrating") {
             return `
-                <path d="M35 46 Q39 41 43 46" fill="none" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round"/>
-                <path d="M57 46 Q61 41 65 46" fill="none" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round"/>
+                <g class="comp-eyes">
+                    <path d="M35 46 Q39 41 43 46" fill="none" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round"/>
+                    <path d="M57 46 Q61 41 65 46" fill="none" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round"/>
+                </g>
                 <circle cx="33" cy="53" r="4" fill="#fb7185" opacity="0.55"/>
                 <circle cx="67" cy="53" r="4" fill="#fb7185" opacity="0.55"/>
                 <path d="M44 ${mouthY} Q50 ${mouthY + 8} 56 ${mouthY}" fill="#fb7185" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
@@ -49,8 +52,10 @@
         }
         if (mood === "tired") {
             return `
-                <path d="M35 46 Q39 49 43 46" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round"/>
-                <path d="M57 46 Q61 49 65 46" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round"/>
+                <g class="comp-eyes">
+                    <path d="M35 46 Q39 49 43 46" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round"/>
+                    <path d="M57 46 Q61 49 65 46" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round"/>
+                </g>
                 <circle cx="50" cy="${mouthY + 2}" r="2.6" fill="#0f172a" opacity="0.75"/>
             `;
         }
@@ -58,26 +63,32 @@
             return `
                 <line x1="34" y1="39" x2="43" y2="42" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
                 <line x1="66" y1="39" x2="57" y2="42" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
-                <circle cx="39" cy="46" r="3.4" fill="#0f172a"/>
-                <circle cx="61" cy="46" r="3.4" fill="#0f172a"/>
-                <circle cx="38" cy="45" r="1.2" fill="#fff"/>
-                <circle cx="60" cy="45" r="1.2" fill="#fff"/>
+                <g class="comp-eyes">
+                    <circle cx="39" cy="46" r="3.4" fill="#0f172a"/>
+                    <circle cx="61" cy="46" r="3.4" fill="#0f172a"/>
+                    <circle cx="38" cy="45" r="1.2" fill="#fff"/>
+                    <circle cx="60" cy="45" r="1.2" fill="#fff"/>
+                </g>
                 <path d="M44 ${mouthY + 5} Q50 ${mouthY} 56 ${mouthY + 5}" fill="none" stroke="#0f172a" stroke-width="2.3" stroke-linecap="round"/>
             `;
         }
         if (mood === "overwhelmed") {
             return `
-                <circle cx="39" cy="46" r="4.2" fill="#fff" stroke="#0f172a" stroke-width="1.8"/>
-                <circle cx="61" cy="46" r="4.2" fill="#fff" stroke="#0f172a" stroke-width="1.8"/>
-                <circle cx="39" cy="46" r="1.8" fill="#0f172a"/>
-                <circle cx="61" cy="46" r="1.8" fill="#0f172a"/>
+                <g class="comp-eyes">
+                    <circle cx="39" cy="46" r="4.2" fill="#fff" stroke="#0f172a" stroke-width="1.8"/>
+                    <circle cx="61" cy="46" r="4.2" fill="#fff" stroke="#0f172a" stroke-width="1.8"/>
+                    <circle cx="39" cy="46" r="1.8" fill="#0f172a"/>
+                    <circle cx="61" cy="46" r="1.8" fill="#0f172a"/>
+                </g>
                 <path d="M43 ${mouthY + 2} Q46 ${mouthY - 2} 50 ${mouthY + 2} Q54 ${mouthY + 6} 57 ${mouthY + 2}" fill="none" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
             `;
         }
         if (mood === "overeaten") {
             return `
-                <path d="M35 46 Q39 43 43 46" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
-                <path d="M57 46 Q61 43 65 46" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
+                <g class="comp-eyes">
+                    <path d="M35 46 Q39 43 43 46" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
+                    <path d="M57 46 Q61 43 65 46" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/>
+                </g>
                 <circle cx="32" cy="53" r="4.5" fill="#fb7185" opacity="0.6"/>
                 <circle cx="68" cy="53" r="4.5" fill="#fb7185" opacity="0.6"/>
                 <path d="M45 ${mouthY + 1} Q50 ${mouthY + 5} 55 ${mouthY + 1}" fill="none" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
@@ -85,19 +96,23 @@
         }
         if (mood === "hungry") {
             return `
-                <circle cx="39" cy="46" r="3.6" fill="#0f172a"/>
-                <circle cx="61" cy="46" r="3.6" fill="#0f172a"/>
-                <circle cx="38" cy="44.8" r="1.4" fill="#fff"/>
-                <circle cx="60" cy="44.8" r="1.4" fill="#fff"/>
+                <g class="comp-eyes">
+                    <circle cx="39" cy="46" r="3.6" fill="#0f172a"/>
+                    <circle cx="61" cy="46" r="3.6" fill="#0f172a"/>
+                    <circle cx="38" cy="44.8" r="1.4" fill="#fff"/>
+                    <circle cx="60" cy="44.8" r="1.4" fill="#fff"/>
+                </g>
                 <ellipse cx="50" cy="${mouthY + 2}" rx="3.4" ry="2.6" fill="#0f172a" opacity="0.8"/>
             `;
         }
         // happy default
         return `
-            <circle cx="39" cy="46" r="3.6" fill="#0f172a"/>
-            <circle cx="61" cy="46" r="3.6" fill="#0f172a"/>
-            <circle cx="37.8" cy="44.7" r="1.3" fill="#fff"/>
-            <circle cx="59.8" cy="44.7" r="1.3" fill="#fff"/>
+            <g class="comp-eyes">
+                <circle cx="39" cy="46" r="3.6" fill="#0f172a"/>
+                <circle cx="61" cy="46" r="3.6" fill="#0f172a"/>
+                <circle cx="37.8" cy="44.7" r="1.3" fill="#fff"/>
+                <circle cx="59.8" cy="44.7" r="1.3" fill="#fff"/>
+            </g>
             <circle cx="32" cy="52" r="3.5" fill="#fb7185" opacity="0.45"/>
             <circle cx="68" cy="52" r="3.5" fill="#fb7185" opacity="0.45"/>
             <path d="M44 ${mouthY} Q50 ${mouthY + 6} 56 ${mouthY}" fill="none" stroke="#0f172a" stroke-width="2.3" stroke-linecap="round"/>
@@ -111,12 +126,18 @@
         if (animal === "fox") {
             return `
                 <svg class="companion-svg" viewBox="0 0 100 100" aria-hidden="true">
-                    <path d="M72 72 Q92 60 86 44 Q78 52 70 62 Z" fill="#ea580c"/>
-                    <path d="M86 44 Q90 48 87 53 Q82 49 86 44 Z" fill="#fff7ed"/>
-                    <polygon points="24,40 28,14 44,30" fill="#ea580c"/>
-                    <polygon points="76,40 72,14 56,30" fill="#ea580c"/>
-                    <polygon points="27,36 30,20 40,30" fill="#fed7aa"/>
-                    <polygon points="73,36 70,20 60,30" fill="#fed7aa"/>
+                    <g class="comp-tail">
+                        <path d="M72 72 Q92 60 86 44 Q78 52 70 62 Z" fill="#ea580c"/>
+                        <path d="M86 44 Q90 48 87 53 Q82 49 86 44 Z" fill="#fff7ed"/>
+                    </g>
+                    <g class="comp-limb-l">
+                        <polygon points="24,40 28,14 44,30" fill="#ea580c"/>
+                        <polygon points="27,36 30,20 40,30" fill="#fed7aa"/>
+                    </g>
+                    <g class="comp-limb-r">
+                        <polygon points="76,40 72,14 56,30" fill="#ea580c"/>
+                        <polygon points="73,36 70,20 60,30" fill="#fed7aa"/>
+                    </g>
                     <ellipse cx="50" cy="68" rx="${bodyRx - 2}" ry="22" fill="#f97316"/>
                     <ellipse cx="50" cy="72" rx="14" ry="15" fill="#fff7ed"/>
                     <ellipse cx="50" cy="49" rx="28" ry="23" fill="#f97316"/>
@@ -130,11 +151,15 @@
         if (animal === "cat") {
             return `
                 <svg class="companion-svg" viewBox="0 0 100 100" aria-hidden="true">
-                    <path d="M74 74 Q92 66 86 48" fill="none" stroke="#64748b" stroke-width="6" stroke-linecap="round"/>
-                    <polygon points="25,40 27,15 44,29" fill="#64748b"/>
-                    <polygon points="75,40 73,15 56,29" fill="#64748b"/>
-                    <polygon points="28,36 29,21 40,29" fill="#fda4af"/>
-                    <polygon points="72,36 71,21 60,29" fill="#fda4af"/>
+                    <path class="comp-tail" d="M74 74 Q92 66 86 48" fill="none" stroke="#64748b" stroke-width="6" stroke-linecap="round"/>
+                    <g class="comp-limb-l">
+                        <polygon points="25,40 27,15 44,29" fill="#64748b"/>
+                        <polygon points="28,36 29,21 40,29" fill="#fda4af"/>
+                    </g>
+                    <g class="comp-limb-r">
+                        <polygon points="75,40 73,15 56,29" fill="#64748b"/>
+                        <polygon points="72,36 71,21 60,29" fill="#fda4af"/>
+                    </g>
                     <ellipse cx="50" cy="69" rx="${bodyRx - 2}" ry="21" fill="#64748b"/>
                     <ellipse cx="50" cy="73" rx="14" ry="14" fill="#e2e8f0"/>
                     <ellipse cx="50" cy="50" rx="28" ry="23" fill="#94a3b8"/>
@@ -151,11 +176,15 @@
         if (animal === "shiba") {
             return `
                 <svg class="companion-svg" viewBox="0 0 100 100" aria-hidden="true">
-                    <path d="M74 70 Q90 54 78 44" fill="none" stroke="#d97706" stroke-width="7" stroke-linecap="round"/>
-                    <polygon points="24,40 24,14 43,29" fill="#d97706"/>
-                    <polygon points="76,40 76,14 57,29" fill="#d97706"/>
-                    <polygon points="27,36 28,20 39,29" fill="#fde68a"/>
-                    <polygon points="73,36 72,20 61,29" fill="#fde68a"/>
+                    <path class="comp-tail" d="M74 70 Q90 54 78 44" fill="none" stroke="#d97706" stroke-width="7" stroke-linecap="round"/>
+                    <g class="comp-limb-l">
+                        <polygon points="24,40 24,14 43,29" fill="#d97706"/>
+                        <polygon points="27,36 28,20 39,29" fill="#fde68a"/>
+                    </g>
+                    <g class="comp-limb-r">
+                        <polygon points="76,40 76,14 57,29" fill="#d97706"/>
+                        <polygon points="73,36 72,20 61,29" fill="#fde68a"/>
+                    </g>
                     <ellipse cx="50" cy="69" rx="${bodyRx - 2}" ry="21" fill="#f59e0b"/>
                     <ellipse cx="50" cy="73" rx="15" ry="15" fill="#fef3c7"/>
                     <ellipse cx="50" cy="50" rx="28" ry="23" fill="#f59e0b"/>
@@ -173,13 +202,17 @@
                 <svg class="companion-svg" viewBox="0 0 100 100" aria-hidden="true">
                     <circle cx="34" cy="32" r="11" fill="#22c55e"/>
                     <circle cx="66" cy="32" r="11" fill="#22c55e"/>
+                    <ellipse class="comp-limb-l" cx="24" cy="72" rx="7" ry="11" transform="rotate(20 24 72)" fill="#22c55e"/>
+                    <ellipse class="comp-limb-r" cx="76" cy="72" rx="7" ry="11" transform="rotate(-20 76 72)" fill="#22c55e"/>
                     <ellipse cx="50" cy="68" rx="${bodyRx}" ry="22" fill="#22c55e"/>
                     <ellipse cx="50" cy="72" rx="18" ry="15" fill="#bbf7d0"/>
                     <ellipse cx="50" cy="50" rx="30" ry="21" fill="#4ade80"/>
-                    <circle cx="34" cy="33" r="6.5" fill="#fff"/>
-                    <circle cx="66" cy="33" r="6.5" fill="#fff"/>
-                    <circle cx="34" cy="33" r="3" fill="#0f172a"/>
-                    <circle cx="66" cy="33" r="3" fill="#0f172a"/>
+                    <g class="comp-eyes">
+                        <circle cx="34" cy="33" r="6.5" fill="#fff"/>
+                        <circle cx="66" cy="33" r="6.5" fill="#fff"/>
+                        <circle cx="34" cy="33" r="3" fill="#0f172a"/>
+                        <circle cx="66" cy="33" r="3" fill="#0f172a"/>
+                    </g>
                     <circle cx="31" cy="53" r="4" fill="#fb7185" opacity="0.5"/>
                     <circle cx="69" cy="53" r="4" fill="#fb7185" opacity="0.5"/>
                     <path d="M38 ${mood === "sad" ? 60 : 56} Q50 ${mood === "sad" ? 53 : 64} 62 ${mood === "sad" ? 60 : 56}" fill="none" stroke="#052e16" stroke-width="2.5" stroke-linecap="round"/>
@@ -190,8 +223,8 @@
         // penguin (default)
         return `
             <svg class="companion-svg" viewBox="0 0 100 100" aria-hidden="true">
-                <ellipse cx="22" cy="60" rx="7" ry="16" transform="rotate(18 22 60)" fill="#1e293b"/>
-                <ellipse cx="78" cy="60" rx="7" ry="16" transform="rotate(-18 78 60)" fill="#1e293b"/>
+                <ellipse class="comp-limb-l" cx="22" cy="60" rx="7" ry="16" transform="rotate(18 22 60)" fill="#1e293b"/>
+                <ellipse class="comp-limb-r" cx="78" cy="60" rx="7" ry="16" transform="rotate(-18 78 60)" fill="#1e293b"/>
                 <ellipse cx="38" cy="88" rx="9" ry="4.5" fill="#f59e0b"/>
                 <ellipse cx="62" cy="88" rx="9" ry="4.5" fill="#f59e0b"/>
                 <ellipse cx="50" cy="57" rx="${bodyRx}" ry="33" fill="#1e293b"/>
@@ -236,7 +269,7 @@
             return;
         }
 
-        const bubbleText = customPetQuip || (activeNudge && activeNudge.text);
+        const bubbleText = customPetQuip || (nudgeIndex === 0 && compState.thought ? compState.thought : (activeNudge && activeNudge.text));
         const showBubble = !popoverOpen && !bubbleDismissed && (s.nudges_enabled !== false || customPetQuip) && bubbleText;
 
         const bubbleHtml = showBubble ? `
@@ -263,6 +296,7 @@
             const tasksLabel = `${st.done_today || 0}/${st.due_today || 0} today · ${st.points_today || 0} pts`;
 
             const statusBody = `
+                ${compState.thought ? `<div style="font-size:0.79rem;color:#e2e8f0;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.2);border-radius:0.65rem;padding:0.5rem 0.65rem;">“${escapeHtml(compState.thought)}”</div>` : ""}
                 <div class="comp-meter">
                     <div class="comp-meter-row"><span>⚡ Energy &amp; Fitness</span><span>${escapeHtml(energyLabel)}</span></div>
                     <div class="comp-track"><div class="comp-fill comp-fill-energy" style="width:${st.energy_pct || 70}%"></div></div>
@@ -285,8 +319,9 @@
                     </div>
                 ` : ""}
                 <div class="comp-actions-row">
-                    <button type="button" class="comp-btn comp-btn-primary" onclick="companionPet()">❤️ Pet / High-Five</button>
-                    <button type="button" class="comp-btn" onclick="companionSetMinimized(${!s.minimized})">${s.minimized ? "Expand" : "Minimize"}</button>
+                    <button type="button" class="comp-btn comp-btn-primary" onclick="companionPet()">❤️ Pet</button>
+                    <button type="button" class="comp-btn" onclick="companionRefreshAi()" ${refreshingAi ? "disabled" : ""}>${refreshingAi ? "Thinking..." : "✨ Fresh Thought"}</button>
+                    <button type="button" class="comp-btn" onclick="companionSetMinimized(${!s.minimized})">${s.minimized ? "Expand" : "Hide"}</button>
                 </div>
             `;
 
@@ -333,6 +368,7 @@
                         <div class="companion-pop-title">
                             <span>${meta.emoji} ${escapeHtml(s.name)}</span>
                             <span class="companion-mood-badge">${escapeHtml(compState.mood_label || mood)}</span>
+                            ${compState.ai_powered ? `<span class="comp-ai-pill">AI</span>` : ""}
                         </div>
                         <button type="button" class="companion-bubble-close" onclick="companionTogglePopover()" aria-label="Close">✕</button>
                     </div>
@@ -362,9 +398,10 @@
         `;
     }
 
-    async function fetchCompanionState() {
+    async function fetchCompanionState(forceRefresh = false) {
         try {
-            const resp = await fetch("/api/companion");
+            const url = forceRefresh ? "/api/companion?refresh=1" : "/api/companion";
+            const resp = await fetch(url);
             if (!resp.ok) return;
             compState = await resp.json();
             renderCompanion();
@@ -374,6 +411,17 @@
     }
 
     window.refreshCompanion = fetchCompanionState;
+
+    window.companionRefreshAi = async function () {
+        refreshingAi = true;
+        renderCompanion();
+        await fetchCompanionState(true);
+        refreshingAi = false;
+        customPetQuip = null;
+        bubbleDismissed = false;
+        nudgeIndex = 0;
+        renderCompanion();
+    };
 
     window.companionTogglePopover = function () {
         popoverOpen = !popoverOpen;
@@ -476,5 +524,5 @@
         } catch (_) {}
     };
 
-    document.addEventListener("DOMContentLoaded", fetchCompanionState);
+    document.addEventListener("DOMContentLoaded", () => fetchCompanionState(false));
 })();

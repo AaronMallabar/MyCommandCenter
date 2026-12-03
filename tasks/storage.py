@@ -21,11 +21,13 @@ _storage_lock = threading.RLock()
 
 DEFAULT_SETTINGS = {
     "daily_points_goal": 100,
-    "weekend_sat_hours": 3.0,
-    "weekend_sun_hours": 2.0,
+    "weekend_sat_hours": 8.0,
+    "weekend_sun_hours": 4.0,
     "work_week_hours": 25.0,
     "sound_enabled": True,
     "show_weekday_house_chores": False,
+    "last_weekend_plan_for": None,
+    "last_week_plan_for": None,
 }
 
 
@@ -159,6 +161,11 @@ def save_settings(updates):
     for bool_key in ("sound_enabled", "show_weekday_house_chores"):
         if bool_key in updates:
             current[bool_key] = bool(updates[bool_key])
+
+    for str_key in ("last_weekend_plan_for", "last_week_plan_for"):
+        if str_key in updates:
+            val = updates[str_key]
+            current[str_key] = str(val).strip()[:10] if val else None
 
     _write_json(SETTINGS_FILE, current)
     return current

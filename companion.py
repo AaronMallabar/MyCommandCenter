@@ -1,8 +1,10 @@
 import copy
+import hashlib
 import json
 import logging
 import os
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -15,10 +17,27 @@ except Exception:
     EST = timezone(timedelta(hours=-5))
 
 SETTINGS_FILE = os.path.join("garmin_cache", "companion_settings.json")
+AI_CACHE_FILE = os.path.join("garmin_cache", "companion_ai_cache.json")
 FOOD_LOGS_FILE = "food_logs.json"
 
 VALID_ANIMALS = ("penguin", "fox", "cat", "shiba", "frog")
 VALID_PERSONALITIES = ("cheerleader", "sarcastic", "zen")
+VALID_MOODS = ("celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad")
+
+VALID_ACTION_URLS = {
+    "/tasks/",
+    "/tasks/?tab=today",
+    "/tasks/?tab=habits",
+    "/tasks/?tab=house",
+    "/tasks/?tab=work",
+    "/tasks/?tab=stats",
+    "/tasks/?planner=weekend",
+    "/tasks/?planner=week",
+    "/fitness",
+    "/fitness#section-nutrition",
+    "/fitness#readiness-hero-section",
+    "/newspaper/",
+}
 
 DEFAULT_COMPANION_SETTINGS = {
     "animal": "penguin",
@@ -30,6 +49,23 @@ DEFAULT_COMPANION_SETTINGS = {
 }
 
 _settings_lock = threading.RLock()
+AI_CACHE_TTL_SEC = 1800
+
+
+def _atomic_write_json(path, data):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp_path = f"{path}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+        raise
 
 
 def load_companion_settings():
@@ -73,19 +109,7 @@ def save_companion_settings(updates):
             if "nudges_enabled" in updates:
                 current["nudges_enabled"] = bool(updates["nudges_enabled"])
 
-        os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
-        tmp_path = f"{SETTINGS_FILE}.{uuid.uuid4().hex[:8]}.tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(current, f, indent=2, ensure_ascii=False)
-            os.replace(tmp_path, SETTINGS_FILE)
-        except Exception:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    pass
-            raise
+        _atomic_write_json(SETTINGS_FILE, current)
         return current
 
 
@@ -139,6 +163,7 @@ def _load_fitness_state(today_str):
     readiness_category = ""
     worked_out_today = False
     latest_activity_name = ""
+    latest_activity_date = ""
 
     try:
         from newspaper import engine as np_engine
@@ -153,7 +178,8 @@ def _load_fitness_state(today_str):
             act = snap.get("latest_activity") or {}
             if isinstance(act, dict) and act.get("name"):
                 latest_activity_name = str(act["name"])
-                if str(act.get("date") or "")[:10] == today_str:
+                latest_activity_date = str(act.get("date") or "")[:10]
+                if latest_activity_date == today_str:
                     worked_out_today = True
     except Exception as e:
         logger.debug(f"Companion Garmin snapshot skipped: {e}")
@@ -173,6 +199,7 @@ def _load_fitness_state(today_str):
         "readiness_category": readiness_category,
         "worked_out_today": worked_out_today,
         "latest_activity_name": latest_activity_name,
+        "latest_activity_date": latest_activity_date,
         "energy_pct": energy_pct,
     }
 
@@ -187,8 +214,24 @@ def _load_tasks_state():
         prompts = st.get("planner_prompts") or {}
 
         overdue_tasks = [t for t in tasks if t.get("is_overdue")]
-        pending_today = [t for t in tasks if t.get("show_in_today") and not t.get("completed_today")]
+        pending_today = [
+            t for t in tasks
+            if t.get("show_in_today") and not t.get("completed_today") and not t.get("dismissed_today")
+        ]
+        completed_today_list = [t for t in tasks if t.get("completed_today")]
         pending_habits = [t for t in pending_today if t.get("section") == "habits"]
+        urgent_chores = [
+            t for t in tasks
+            if t.get("section") == "house" and t.get("urgency") and t["urgency"].get("level", 0) >= 5
+        ]
+        weekly_goals = [
+            t for t in tasks
+            if t.get("schedule_type") == "weekly_target" and t.get("status") == "active"
+        ]
+        active_work = [
+            t for t in tasks
+            if t.get("section") == "work" and t.get("status") == "active" and not t.get("completed_today")
+        ]
 
         due_today = int(summary.get("due_today", 0) or 0)
         done_today = int(summary.get("done_today", 0) or 0)
@@ -210,7 +253,11 @@ def _load_tasks_state():
             "prompts": prompts,
             "overdue_tasks": overdue_tasks,
             "pending_today": pending_today,
+            "completed_today": completed_today_list,
             "pending_habits": pending_habits,
+            "urgent_chores": urgent_chores,
+            "weekly_goals": weekly_goals,
+            "active_work": active_work,
             "task_score_pct": task_score_pct,
         }
     except Exception as e:
@@ -220,13 +267,17 @@ def _load_tasks_state():
             "prompts": {},
             "overdue_tasks": [],
             "pending_today": [],
+            "completed_today": [],
             "pending_habits": [],
+            "urgent_chores": [],
+            "weekly_goals": [],
+            "active_work": [],
             "task_score_pct": 100,
         }
 
 
 def _determine_mood(fitness, nutrition, task_data):
-    """Priority-ordered unified mood calculation across Fitness, Nutrition, and Tasks."""
+    """Priority-ordered deterministic mood baseline across Fitness, Nutrition, and Tasks."""
     s = task_data["summary"]
     due_today = int(s.get("due_today", 0) or 0)
     done_today = int(s.get("done_today", 0) or 0)
@@ -238,7 +289,7 @@ def _determine_mood(fitness, nutrition, task_data):
 
     if (due_today > 0 and done_today >= due_today) or (points_today >= daily_goal) or (fitness["worked_out_today"] and overdue_count == 0):
         return "celebrating"
-    if overdue_count >= 2 or (hour >= 19 and due_today > 0 and done_today == 0):
+    if overdue_count >= 2 or len(task_data["urgent_chores"]) >= 2 or (hour >= 19 and due_today > 0 and done_today == 0):
         return "sad"
     if (due_today - done_today >= 6) or (mins_left >= 240):
         return "overwhelmed"
@@ -251,8 +302,8 @@ def _determine_mood(fitness, nutrition, task_data):
     return "happy"
 
 
-def _build_nudges_and_quips(personality, mood, fitness, nutrition, task_data):
-    """Generate personality-flavored nudges and pet lines grounded in live user data."""
+def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
+    """Deterministic fallback thought, nudges, and pet lines."""
     p = personality if personality in VALID_PERSONALITIES else "cheerleader"
     s = task_data["summary"]
     prompts = task_data["prompts"]
@@ -261,49 +312,54 @@ def _build_nudges_and_quips(personality, mood, fitness, nutrition, task_data):
     def _pick(cheer, sarc, zen):
         return {"cheerleader": cheer, "sarcastic": sarc, "zen": zen}[p]
 
-    # 1. Overdue tasks nudge
-    overdue = task_data["overdue_tasks"]
-    if overdue:
-        top = overdue[0]
-        title = top.get("title", "a task")
+    if task_data["urgent_chores"]:
+        top_u = task_data["urgent_chores"][0]
+        lbl = top_u["urgency"]["label"]
+        nudges.append({
+            "text": _pick(
+                f"Heads up! '{top_u['title']}' hit the {lbl} zone — let's slot it into the weekend!",
+                f"'{top_u['title']}' is screaming '{lbl}'. Just saying.",
+                f"'{top_u['title']}' has reached {lbl}. Give it a mindful home on your calendar.",
+            ),
+            "action_label": "House Chores",
+            "action_url": "/tasks/?tab=house",
+        })
+    elif task_data["overdue_tasks"]:
+        top = task_data["overdue_tasks"][0]
         days = int(top.get("days_overdue", 1) or 1)
         sec_tab = "house" if top.get("section") == "house" else "work"
         nudges.append({
             "text": _pick(
-                f"Hey! '{title}' is {days}d overdue — want to knock it out or push it?",
-                f"'{title}' has been waiting {days}d. Are we doing it or pushing the deadline?",
-                f"'{title}' slipped {days}d behind. Gently finish it or reschedule with peace.",
+                f"Hey! '{top['title']}' is {days}d overdue — knock it out or push it!",
+                f"'{top['title']}' has been waiting {days}d. Doing it or pushing the deadline?",
+                f"'{top['title']}' slipped {days}d behind. Gently finish it or reschedule.",
             ),
             "action_label": "Open Task",
             "action_url": f"/tasks/?tab={sec_tab}",
         })
 
-    # 2. Pending habit nudge
-    habits = task_data["pending_habits"]
-    if habits:
-        h = habits[0]
-        htitle = h.get("title", "your habit")
+    if task_data["pending_habits"]:
+        h = task_data["pending_habits"][0]
         tpd = int(h.get("times_per_day", 1) or 1)
         cnt = int(h.get("today_count", 0) or 0)
         prog = f" ({cnt}/{tpd})" if tpd > 1 else ""
         nudges.append({
             "text": _pick(
-                f"Quick win alert! Don't forget '{htitle}'{prog} today!",
-                f"Psst — '{htitle}'{prog} isn't going to check itself off.",
-                f"A small mindful step: '{htitle}'{prog} is waiting for you today.",
+                f"Quick win alert! Don't forget '{h['title']}'{prog} today!",
+                f"Psst — '{h['title']}'{prog} isn't going to check itself off.",
+                f"A small mindful step: '{h['title']}'{prog} is waiting for you.",
             ),
             "action_label": "Check Off",
             "action_url": "/tasks/?tab=today",
         })
 
-    # 3. Hunger / Overeaten nudge
     if nutrition["hunger_state"] == "hungry":
         kcal = nutrition["calories_in"]
         nudges.append({
             "text": _pick(
                 f"My tummy's rumbling! Only {kcal} kcal logged so far — grab some fuel!",
                 f"Running on {kcal} kcal today? Bold strategy. Maybe log a meal.",
-                f"Your body has {kcal} kcal logged today. Nourish yourself when ready.",
+                f"Only {kcal} kcal logged today. Nourish yourself when ready.",
             ),
             "action_label": "Log Food",
             "action_url": "/fitness#section-nutrition",
@@ -319,7 +375,6 @@ def _build_nudges_and_quips(personality, mood, fitness, nutrition, task_data):
             "action_url": "/fitness#section-nutrition",
         })
 
-    # 4. Workout / Readiness nudge
     if fitness["worked_out_today"]:
         aname = fitness["latest_activity_name"] or "your workout"
         nudges.append({
@@ -331,64 +386,40 @@ def _build_nudges_and_quips(personality, mood, fitness, nutrition, task_data):
             "action_label": "Fitness",
             "action_url": "/fitness",
         })
-    elif fitness["readiness_score"] is not None and fitness["readiness_score"] < 45:
-        nudges.append({
-            "text": _pick(
-                f"Readiness is {fitness['readiness_score']} — keep things light and hydrate!",
-                f"Readiness {fitness['readiness_score']}. Even I'm yawning. Take a rest day.",
-                f"Readiness sits at {fitness['readiness_score']}. Slow down and restore energy.",
-            ),
-            "action_label": "Readiness",
-            "action_url": "/fitness#readiness-hero-section",
-        })
 
-    # 5. Weekend / Week planner nudge
-    if prompts.get("show_weekend_prompt"):
+    if prompts.get("show_weekend_prompt") and not prompts.get("has_weekend_plan"):
         nudges.append({
             "text": _pick(
                 "Weekend's almost here! Want to plan chores around the weather?",
-                "Weekend won't plan itself. Let's pick chores before Saturday hits.",
+                "Weekend won't plan itself. Pick chores before Saturday hits.",
                 "Take a calm minute to sketch your weekend chores around the forecast.",
             ),
             "action_label": "Plan Weekend",
             "action_url": "/tasks/?planner=weekend",
         })
-    elif prompts.get("show_week_prompt"):
-        lbl = prompts.get("week_planner_label", "Plan My Week")
+
+    if not nudges:
+        done = int(s.get("done_today", 0) or 0)
+        due = int(s.get("due_today", 0) or 0)
         nudges.append({
             "text": _pick(
-                f"Ready for a fresh work sprint? Let's run {lbl}!",
-                "Work list looking chaotic? Time to banish extra stuff to Backlog.",
-                "Pause and align your top work priorities for the week ahead.",
+                f"Doing great! {done}/{due} Today tasks checked off so far.",
+                f"{done}/{due} done. Keep the momentum rolling.",
+                f"Steady rhythm today ({done}/{due} complete). One step at a time.",
             ),
-            "action_label": lbl,
-            "action_url": "/tasks/?planner=week",
+            "action_label": "Open Tasks",
+            "action_url": "/tasks/",
         })
 
-    # 6. Fallback happy / celebrating nudge if empty
-    if not nudges:
-        if mood == "celebrating":
-            nudges.append({
-                "text": _pick(
-                    "100% dialed in today! You're crushing life right now!",
-                    "Wait, everything's actually done? Who are you and what did you do with Aaron?",
-                    "Balance achieved across body, fuel, and focus. Enjoy the stillness.",
-                ),
-                "action_label": "View Stats",
-                "action_url": "/tasks/?tab=stats",
-            })
-        else:
-            done = int(s.get("done_today", 0) or 0)
-            due = int(s.get("due_today", 0) or 0)
-            nudges.append({
-                "text": _pick(
-                    f"Doing great! {done}/{due} Today tasks checked off so far.",
-                    f"{done}/{due} done. Not bad, keep the momentum rolling.",
-                    f"Steady rhythm today ({done}/{due} complete). One step at a time.",
-                ),
-                "action_label": "Open Tasks",
-                "action_url": "/tasks/",
-            })
+    mood_labels = {
+        "celebrating": "Celebrating ✨",
+        "sad": "Missing Tasks 💧",
+        "overwhelmed": "Swamped 😅",
+        "overeaten": "Food Coma 🍽️",
+        "hungry": "Hungry 🍎",
+        "tired": "Sleepy 💤",
+        "happy": "Thriving 😊",
+    }
 
     pet_lines = {
         "cheerleader": [
@@ -408,11 +439,181 @@ def _build_nudges_and_quips(personality, mood, fitness, nutrition, task_data):
         ],
     }[p]
 
-    return nudges, pet_lines
+    thought = nudges[0]["text"]
+    return {
+        "mood": mood,
+        "mood_label": mood_labels.get(mood, "Happy"),
+        "thought": thought,
+        "nudges": nudges,
+        "pet_lines": pet_lines,
+        "ai_powered": False,
+    }
 
 
-def get_companion_state():
-    """Return complete companion mood, stats, nudges, and settings."""
+def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, force_refresh=False):
+    """Use Gemini to generate dynamic mood, thought, nudges, and pet quips, cached for 30m."""
+    now = datetime.now(EST)
+    fallback = _build_fallback_brain(settings["personality"], base_mood, fitness, nutrition, task_data)
+
+    # Compact context snapshot for fingerprinting + prompt
+    s = task_data["summary"]
+    prompts = task_data["prompts"]
+    ctx = {
+        "hour": now.hour,
+        "day_of_week": now.strftime("%A"),
+        "animal": settings["animal"],
+        "name": settings["name"],
+        "personality": settings["personality"],
+        "fitness": {
+            "readiness_score": fitness["readiness_score"],
+            "readiness_category": fitness["readiness_category"],
+            "worked_out_today": fitness["worked_out_today"],
+            "latest_activity": fitness["latest_activity_name"],
+            "latest_activity_date": fitness["latest_activity_date"],
+        },
+        "nutrition": {
+            "calories_in": nutrition["calories_in"],
+            "calorie_target": nutrition["calorie_target"],
+            "protein_g": nutrition["protein_g"],
+            "meals_count": nutrition["meals_count"],
+            "hunger_state": nutrition["hunger_state"],
+        },
+        "tasks": {
+            "done_today": s.get("done_today", 0),
+            "due_today": s.get("due_today", 0),
+            "dismissed_today": s.get("dismissed_today", 0),
+            "points_today": s.get("points_today", 0),
+            "daily_goal": s.get("daily_goal", 100),
+            "streak": s.get("streak", 0),
+            "overdue_count": s.get("overdue_count", 0),
+            "completed_today": [t["title"] for t in task_data["completed_today"][:6]],
+            "pending_today": [t["title"] for t in task_data["pending_today"][:6]],
+            "weekly_goals": [
+                {"title": t["title"], "week_count": t.get("week_count", 0), "week_target": t.get("weekly_target", 1)}
+                for t in task_data["weekly_goals"][:4]
+            ],
+            "urgent_chores": [
+                {"title": t["title"], "zone": t["urgency"]["label"]}
+                for t in task_data["urgent_chores"][:4]
+            ],
+            "top_work": [
+                {"title": t["title"], "priority": f"P{t.get('priority', 3)}", "subtasks": f"{t.get('subtasks_done', 0)}/{t.get('subtasks_total', 0)}"}
+                for t in task_data["active_work"][:4]
+            ],
+            "has_weekend_plan": prompts.get("has_weekend_plan", False),
+            "has_week_plan": prompts.get("has_week_plan", False),
+        },
+    }
+
+    fp_raw = json.dumps({
+        "animal": settings["animal"],
+        "name": settings["name"],
+        "personality": settings["personality"],
+        "half_hour": f"{now.date().isoformat()}-{now.hour}:{now.minute // 30}",
+        "readiness": fitness["readiness_score"],
+        "worked_out": fitness["worked_out_today"],
+        "kcal": nutrition["calories_in"],
+        "done": s.get("done_today", 0),
+        "due": s.get("due_today", 0),
+        "dismissed": s.get("dismissed_today", 0),
+        "pts": s.get("points_today", 0),
+        "overdue": s.get("overdue_count", 0),
+        "urgent": [c["title"] for c in task_data["urgent_chores"][:3]],
+        "wk_plan": prompts.get("has_weekend_plan", False),
+        "w_plan": prompts.get("has_week_plan", False),
+    }, sort_keys=True)
+    fp = hashlib.sha256(fp_raw.encode("utf-8")).hexdigest()[:16]
+
+    if not force_refresh and os.path.exists(AI_CACHE_FILE):
+        try:
+            with open(AI_CACHE_FILE, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if (
+                isinstance(cached, dict)
+                and cached.get("fp") == fp
+                and (time.time() - float(cached.get("ts", 0))) < AI_CACHE_TTL_SEC
+                and isinstance(cached.get("brain"), dict)
+            ):
+                return cached["brain"]
+        except Exception:
+            pass
+
+    if not os.getenv("GEMINI_API_KEY"):
+        return fallback
+
+    try:
+        from newspaper import engine as np_engine
+        model_pref = np_engine._get_preferred_ai_model()
+        prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal dashboard suite (Fitness + Nutrition + Task Manager).
+Your personality mode is: {settings['personality']}
+- cheerleader: upbeat, warm, enthusiastic, celebratory
+- sarcastic: dry humor, playfully dramatic, teasing but genuinely supportive
+- zen: calm, grounded, gentle, concise
+
+Live snapshot of Aaron's day right now:
+{json.dumps(ctx, ensure_ascii=False)}
+
+Synthesize EVERYTHING above (fitness readiness/workouts, hunger/food logs, completed wins, pending habits, weekly run/bike minimums, urgent house chores, and work focus) into fresh, natural personality-driven reactions — NOT generic templates!
+
+Return a JSON object with these exact keys:
+- "mood": one of ["celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad"]
+- "mood_label": short 2-3 word status badge with 1 emoji (e.g. "Fired Up ⚡", "Side-Eyeing Chores 👀", "Cozy & Fed 😊")
+- "thought": 1 punchy sentence (max 140 chars) reacting naturally to his current combination of fitness, food, and tasks.
+- "nudges": array of 2 to 3 specific, actionable nudges, each with:
+  - "text": concise 1-sentence nudge referencing a real item/metric (max 130 chars)
+  - "action_label": short 2-3 word button text
+  - "action_url": MUST be one of {sorted(VALID_ACTION_URLS)}
+- "pet_lines": array of 3 short, funny/sweet 1-sentence replies when Aaron clicks "Pet / High-Five" (reference something real about his day in at least 1 of them).
+"""
+        ai_res, _ = np_engine._call_gemini_json(prompt, model_name=model_pref)
+        if not isinstance(ai_res, dict):
+            return fallback
+
+        mood = str(ai_res.get("mood") or base_mood).lower()
+        if mood not in VALID_MOODS:
+            mood = base_mood
+
+        mood_label = str(ai_res.get("mood_label") or fallback["mood_label"]).strip()[:36]
+        thought = str(ai_res.get("thought") or fallback["thought"]).strip()[:180]
+
+        cleaned_nudges = []
+        for n in (ai_res.get("nudges") or []):
+            if not isinstance(n, dict):
+                continue
+            txt = str(n.get("text") or "").strip()[:180]
+            lbl = str(n.get("action_label") or "Open").strip()[:24]
+            url = str(n.get("action_url") or "/tasks/").strip()
+            if url not in VALID_ACTION_URLS:
+                url = "/tasks/"
+            if txt:
+                cleaned_nudges.append({"text": txt, "action_label": lbl, "action_url": url})
+        if not cleaned_nudges:
+            cleaned_nudges = fallback["nudges"]
+
+        pet_lines = [str(x).strip()[:140] for x in (ai_res.get("pet_lines") or []) if str(x).strip()][:4]
+        if not pet_lines:
+            pet_lines = fallback["pet_lines"]
+
+        brain = {
+            "mood": mood,
+            "mood_label": mood_label,
+            "thought": thought,
+            "nudges": cleaned_nudges[:3],
+            "pet_lines": pet_lines,
+            "ai_powered": True,
+        }
+        try:
+            _atomic_write_json(AI_CACHE_FILE, {"fp": fp, "ts": time.time(), "brain": brain})
+        except Exception:
+            pass
+        return brain
+    except Exception as e:
+        logger.debug(f"Companion AI brain fallback used: {e}")
+        return fallback
+
+
+def get_companion_state(force_refresh=False):
+    """Return complete companion mood, AI thought, stats, nudges, and settings."""
     now = datetime.now(EST)
     today_str = now.date().isoformat()
     settings = load_companion_settings()
@@ -420,25 +621,15 @@ def get_companion_state():
     fitness = _load_fitness_state(today_str)
     nutrition = _load_today_nutrition(today_str, settings["calorie_target"])
     task_data = _load_tasks_state()
-    mood = _determine_mood(fitness, nutrition, task_data)
-    nudges, pet_lines = _build_nudges_and_quips(
-        settings["personality"], mood, fitness, nutrition, task_data
-    )
-
-    mood_labels = {
-        "celebrating": "Celebrating ✨",
-        "sad": "Droopy / Missing Tasks",
-        "overwhelmed": "Overwhelmed 😅",
-        "overeaten": "Food Coma 🍽️",
-        "hungry": "Hungry 🍎",
-        "tired": "Sleepy 💤",
-        "happy": "Thriving 😊",
-    }
+    base_mood = _determine_mood(fitness, nutrition, task_data)
+    brain = _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, force_refresh=force_refresh)
 
     return {
         "settings": settings,
-        "mood": mood,
-        "mood_label": mood_labels.get(mood, "Happy"),
+        "mood": brain["mood"],
+        "mood_label": brain["mood_label"],
+        "thought": brain["thought"],
+        "ai_powered": brain.get("ai_powered", False),
         "stats": {
             "energy_pct": fitness["energy_pct"],
             "readiness_score": fitness["readiness_score"],
@@ -458,6 +649,6 @@ def get_companion_state():
             "overdue_count": task_data["summary"].get("overdue_count", 0),
             "streak": task_data["summary"].get("streak", 0),
         },
-        "nudges": nudges,
-        "pet_lines": pet_lines,
+        "nudges": brain["nudges"],
+        "pet_lines": brain["pet_lines"],
     }

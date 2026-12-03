@@ -8,6 +8,7 @@
     let workProjectFilter = "all";
     let showBacklog = true;
     let completedTrayOpen = false;
+    let dismissedTrayOpen = false;
     let expandedSubtasks = new Set();
 
     let draftSubtasks = [];
@@ -225,6 +226,7 @@
             return;
         }
         const weekBtnLabel = escapeHtml(p.week_planner_label || "Plan My Week");
+        const weekendBtnLabel = escapeHtml(p.weekend_planner_label || "Plan My Weekend");
         let msg = "";
         if (p.is_friday) {
             msg = "<strong>Friday Wrap-Up:</strong> Review what you accomplished this week, plan next week's priorities, or map out weekend chores.";
@@ -241,8 +243,8 @@
                 <div class="planner-banner-text">${msg}</div>
                 <div class="planner-banner-actions">
                     ${p.show_review_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekReview()">🧾 Review Week</button>` : ""}
-                    ${p.show_week_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">📅 ${weekBtnLabel}</button>` : ""}
-                    ${p.show_weekend_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekendPlanner()">☀️ Plan My Weekend</button>` : ""}
+                    ${p.show_week_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">${p.has_week_plan ? "✏️" : "📅"} ${weekBtnLabel}</button>` : ""}
+                    ${p.show_weekend_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekendPlanner()">${p.has_weekend_plan ? "✏️" : "☀️"} ${weekendBtnLabel}</button>` : ""}
                 </div>
             </div>
         `;
@@ -265,23 +267,40 @@
         return appState.projects.find((p) => p.id === pid) || null;
     }
 
+    function renderUrgencyChip(urgency) {
+        if (!urgency) return "";
+        const lvl = Number(urgency.level || 1);
+        const segs = [1, 2, 3, 4, 5, 6].map((i) => `<span class="urgency-seg ${i <= lvl ? "on" : ""}"></span>`).join("");
+        return `
+            <span class="urgency-chip urgency-${escapeHtml(urgency.zone)}" title="${urgency.elapsed_days}d since last done / ${urgency.interval_days}d cycle">
+                <span class="urgency-seg-bar">${segs}</span>
+                <span>${escapeHtml(urgency.label)}</span>
+            </span>
+        `;
+    }
+
     function renderTaskCard(task, opts = {}) {
         const done = !!task.completed_today;
-        const draggable = !!(opts && opts.draggable && !done);
+        const dismissed = !!task.dismissed_today;
+        const isWeekly = task.schedule_type === "weekly_target";
+        const draggable = !!(opts && opts.draggable && !done && !dismissed);
+        const allowNotToday = !!(opts && opts.allowNotToday && !done && !dismissed);
         const tpd = Math.max(1, Number(task.times_per_day || 1));
         const count = Number(task.today_count || 0);
         const partial = !done && count > 0;
         const proj = getProjectById(task.project_id);
 
         let checkContent = "";
-        if (done) {
-            checkContent = "✓";
+        if (dismissed) {
+            checkContent = "⊘";
+        } else if (done) {
+            checkContent = isWeekly && count > 1 ? `${count}✓` : "✓";
         } else if (tpd > 1) {
             checkContent = `${count}/${tpd}`;
         }
 
         let pipsHtml = "";
-        if (tpd > 1) {
+        if (!isWeekly && tpd > 1) {
             const pips = Array.from({ length: tpd }, (_, i) =>
                 `<span class="pip ${i < count ? "filled" : ""}"></span>`
             ).join("");
@@ -294,6 +313,18 @@
         }
         if (proj) {
             badges.push(`<span class="badge"><span class="proj-dot" style="background:${escapeHtml(proj.color)}"></span>${escapeHtml(proj.name)}</span>`);
+        }
+        if (task.urgency && !done) {
+            badges.push(renderUrgencyChip(task.urgency));
+        }
+        if (isWeekly) {
+            const wc = Number(task.week_count || 0);
+            const wt = Number(task.weekly_target || 1);
+            const bc = Number(task.bonus_count || 0);
+            badges.push(`<span class="badge ${task.week_met ? "badge-week-met" : ""}">${wc}/${wt} this week${task.week_met ? " ✓" : ""}</span>`);
+            if (bc > 0) {
+                badges.push(`<span class="badge badge-bonus">⭐ +${bc} bonus</span>`);
+            }
         }
         if (task.is_overdue && task.days_overdue > 0) {
             badges.push(`<span class="badge badge-overdue">Overdue ${task.days_overdue}d</span>`);
@@ -346,12 +377,12 @@
         const clickDelta = done ? -1 : 1;
 
         return `
-            <div class="task-card ${done ? "is-done" : ""} ${task.is_overdue ? "is-overdue" : ""}" data-task-id="${task.id}">
+            <div class="task-card ${done ? "is-done" : ""} ${dismissed ? "is-dismissed" : ""} ${task.is_overdue ? "is-overdue" : ""}" data-task-id="${task.id}">
                 <div class="task-row">
                     ${draggable ? `<span class="drag-handle" title="Drag to prioritize" aria-label="Drag to reorder">⋮⋮</span>` : ""}
                     <button type="button" class="check-btn ${done ? "done" : partial ? "partial" : ""}"
-                        onclick="handleCheckTap('${task.id}', ${clickDelta})"
-                        title="${done ? "Undo completion" : "Check off"}">
+                        onclick="${dismissed ? `handleDismissToday('${task.id}', true)` : `handleCheckTap('${task.id}', ${clickDelta})`}"
+                        title="${dismissed ? "Restore to Today" : done ? "Undo completion" : "Check off"}">
                         ${checkContent}
                     </button>
                     <div class="task-main">
@@ -364,8 +395,11 @@
                     </div>
                     <div class="task-actions">
                         ${subBadge}
-                        ${tpd > 1 && count > 0 && !done ? `<button type="button" class="mini-act-btn" onclick="handleCheckTap('${task.id}', -1)" title="Decrement count">↩️</button>` : ""}
-                        ${!done && task.section !== "habits" ? `<button type="button" class="mini-act-btn" onclick="openPushModal('${task.id}')" title="Push / Reschedule">⏭️</button>` : ""}
+                        ${isWeekly && !dismissed && (done || task.week_met) ? `<button type="button" class="bonus-btn" onclick="handleCheckTap('${task.id}', 1)" title="Log an extra session for bonus points">+ Bonus</button>` : ""}
+                        ${allowNotToday ? `<button type="button" class="not-today-btn" onclick="handleDismissToday('${task.id}', false)" title="Skip / mark Not Today">Not today</button>` : ""}
+                        ${dismissed ? `<button type="button" class="mini-act-btn" onclick="handleDismissToday('${task.id}', true)" title="Undo Not Today">↩️</button>` : ""}
+                        ${!isWeekly && tpd > 1 && count > 0 && !done ? `<button type="button" class="mini-act-btn" onclick="handleCheckTap('${task.id}', -1)" title="Decrement count">↩️</button>` : ""}
+                        ${!done && !dismissed && task.section !== "habits" ? `<button type="button" class="mini-act-btn" onclick="openPushModal('${task.id}')" title="Push / Reschedule">⏭️</button>` : ""}
                         <button type="button" class="mini-act-btn" onclick="openTaskModal('${task.id}')" title="Edit">✏️</button>
                     </div>
                 </div>
@@ -399,8 +433,9 @@
     function renderTodayView(container) {
         const allTasks = appState.tasks || [];
         const todayItems = allTasks.filter((t) => t.show_in_today);
-        const pending = todayItems.filter((t) => !t.completed_today);
+        const pending = todayItems.filter((t) => !t.completed_today && !t.dismissed_today);
         const completed = todayItems.filter((t) => t.completed_today);
+        const dismissed = todayItems.filter((t) => t.dismissed_today && !t.completed_today);
 
         if (allTasks.length === 0) {
             container.innerHTML = renderEmptyStarter(
@@ -419,14 +454,14 @@
 
         let html = "";
 
-        if (pending.length === 0 && completed.length > 0) {
+        if (pending.length === 0 && (completed.length > 0 || dismissed.length > 0)) {
             html += `
                 <div class="empty-state" style="margin-bottom:1rem;">
                     <h3>🎉 All Today Tasks Complete!</h3>
-                    <p>You cleared everything queued for today. Grab another item from Work or House, or enjoy the win.</p>
+                    <p>You cleared everything active for today. Grab another item from Work or House, or enjoy the win.</p>
                 </div>
             `;
-        } else if (pending.length === 0 && completed.length === 0) {
+        } else if (pending.length === 0) {
             html += renderEmptyStarter(
                 "Nothing scheduled for Today",
                 "Check your House or Work tabs to pull items into today, or tap + to add a habit.",
@@ -442,7 +477,7 @@
                     <div class="group-title"><span>🔁</span> Daily Habits</div>
                     <div class="group-count">${habits.length} left</div>
                 </div>
-                <div class="task-list">${habits.map((t) => renderTaskCard(t)).join("")}</div>
+                <div class="task-list">${habits.map((t) => renderTaskCard(t, { allowNotToday: true })).join("")}</div>
             `;
         }
 
@@ -452,7 +487,7 @@
                     <div class="group-title"><span>🏡</span> House &amp; Personal</div>
                     <div class="group-count">${house.length} planned/due</div>
                 </div>
-                <div class="task-list">${house.map((t) => renderTaskCard(t)).join("")}</div>
+                <div class="task-list">${house.map((t) => renderTaskCard(t, { allowNotToday: true })).join("")}</div>
             `;
         }
 
@@ -462,7 +497,7 @@
                     <div class="group-title"><span>💼</span> Work Focus</div>
                     <div class="group-count">${work.length} queued</div>
                 </div>
-                <div class="task-list">${work.map((t) => renderTaskCard(t)).join("")}</div>
+                <div class="task-list">${work.map((t) => renderTaskCard(t, { allowNotToday: true })).join("")}</div>
             `;
         }
 
@@ -473,6 +508,16 @@
                     <span>${completedTrayOpen ? "▲ Hide" : "▼ Show"}</span>
                 </button>
                 ${completedTrayOpen ? `<div class="task-list" style="margin-top:0.55rem;">${completed.map((t) => renderTaskCard(t)).join("")}</div>` : ""}
+            `;
+        }
+
+        if (dismissed.length > 0) {
+            html += `
+                <button type="button" class="completed-toggle" onclick="toggleDismissedTray()">
+                    <span>⊘ Skipped / Not Today (${dismissed.length})</span>
+                    <span>${dismissedTrayOpen ? "▲ Hide" : "▼ Show"}</span>
+                </button>
+                ${dismissedTrayOpen ? `<div class="task-list" style="margin-top:0.55rem;">${dismissed.map((t) => renderTaskCard(t)).join("")}</div>` : ""}
             `;
         }
 
@@ -511,13 +556,16 @@
     }
 
     function renderHouseView(container) {
+        const prompts = appState.planner_prompts || {};
         const allHouse = (appState.tasks || []).filter((t) => t.section === "house" && t.status === "active");
         const overdueCnt = allHouse.filter((t) => t.is_overdue).length;
+        const urgentCnt = allHouse.filter((t) => t.urgency && t.urgency.level >= 5).length;
         const dueSoonCnt = allHouse.filter((t) => t.days_until_due !== null && t.days_until_due <= 7).length;
         const oneOffCnt = allHouse.filter((t) => t.schedule_type === "one_off").length;
 
         let filtered = allHouse;
         if (houseFilter === "overdue") filtered = allHouse.filter((t) => t.is_overdue);
+        else if (houseFilter === "urgent") filtered = allHouse.filter((t) => t.urgency && t.urgency.level >= 5);
         else if (houseFilter === "soon") filtered = allHouse.filter((t) => t.days_until_due !== null && t.days_until_due <= 7);
         else if (houseFilter === "one_off") filtered = allHouse.filter((t) => t.schedule_type === "one_off");
 
@@ -528,15 +576,18 @@
             return (a.effective_date || "9999-99-99").localeCompare(b.effective_date || "9999-99-99");
         });
 
+        const weekendLabel = escapeHtml(prompts.weekend_planner_label || "Plan My Weekend");
+
         let html = `
             <div class="section-toolbar">
                 <div class="filter-pills">
                     <button type="button" class="filter-pill ${houseFilter === "all" ? "active" : ""}" onclick="setHouseFilter('all')">All (${allHouse.length})</button>
+                    <button type="button" class="filter-pill ${houseFilter === "urgent" ? "active" : ""}" onclick="setHouseFilter('urgent')">🔴 Critical / Code Red (${urgentCnt})</button>
                     <button type="button" class="filter-pill ${houseFilter === "overdue" ? "active" : ""}" onclick="setHouseFilter('overdue')">Overdue (${overdueCnt})</button>
                     <button type="button" class="filter-pill ${houseFilter === "soon" ? "active" : ""}" onclick="setHouseFilter('soon')">Due ≤ 7d (${dueSoonCnt})</button>
                     <button type="button" class="filter-pill ${houseFilter === "one_off" ? "active" : ""}" onclick="setHouseFilter('one_off')">One-off (${oneOffCnt})</button>
                 </div>
-                <button type="button" class="cta-planner-btn" onclick="openWeekendPlanner()">☀️ Plan My Weekend</button>
+                <button type="button" class="cta-planner-btn" onclick="openWeekendPlanner()">${prompts.has_weekend_plan ? "✏️" : "☀️"} ${weekendLabel}</button>
             </div>
         `;
 
@@ -738,10 +789,26 @@
     window.toggleShowBacklog = () => { showBacklog = !showBacklog; renderActiveTab(); };
     window.setWorkProject = (p) => { workProjectFilter = p; renderActiveTab(); };
     window.toggleCompletedTray = () => { completedTrayOpen = !completedTrayOpen; renderActiveTab(); };
+    window.toggleDismissedTray = () => { dismissedTrayOpen = !dismissedTrayOpen; renderActiveTab(); };
     window.toggleSubtaskDrawer = (tid) => {
         if (expandedSubtasks.has(tid)) expandedSubtasks.delete(tid);
         else expandedSubtasks.add(tid);
         renderActiveTab();
+    };
+
+    window.handleDismissToday = async function (taskId, undo = false) {
+        try {
+            const res = await apiFetch(`/tasks/api/tasks/${taskId}/dismiss`, {
+                method: "POST",
+                body: { undo: !!undo },
+            });
+            appState = res.state;
+            renderAll();
+            if (window.refreshCompanion) window.refreshCompanion();
+            showToast(undo ? "Restored to Today" : "Marked Not Today");
+        } catch (e) {
+            showToast(e.message);
+        }
     };
 
     window.handleCheckTap = async function (taskId, delta) {
@@ -805,6 +872,7 @@
     window.onScheduleTypeChange = function () {
         const st = document.getElementById("tf-schedule").value;
         document.getElementById("sched-daily-opts").classList.toggle("hidden", st !== "daily");
+        document.getElementById("sched-weekly-opts").classList.toggle("hidden", st !== "weekly_target");
         document.getElementById("sched-interval-opts").classList.toggle("hidden", st !== "after_completion" && st !== "fixed_interval");
         document.getElementById("sched-weekdays-opts").classList.toggle("hidden", st !== "weekdays");
         document.getElementById("sched-monthly-opts").classList.toggle("hidden", st !== "monthly");
@@ -861,6 +929,7 @@
         document.getElementById("tf-points").value = t ? t.points : "";
         document.getElementById("tf-schedule").value = t ? t.schedule_type : (sec === "habits" ? "daily" : "one_off");
         document.getElementById("tf-tpd").value = t ? (t.times_per_day || 1) : 1;
+        document.getElementById("tf-weekly-target").value = t ? (t.weekly_target || 1) : 1;
         document.getElementById("tf-ival").value = t ? (t.interval_value || 30) : 30;
         document.getElementById("tf-iunit").value = t ? (t.interval_unit || "days") : "days";
         document.getElementById("tf-month-day").value = t ? (t.month_day || 1) : 1;
@@ -965,6 +1034,7 @@
             points: document.getElementById("tf-points").value ? Number(document.getElementById("tf-points").value) : null,
             schedule_type: document.getElementById("tf-schedule").value,
             times_per_day: Number(document.getElementById("tf-tpd").value || 1),
+            weekly_target: Number(document.getElementById("tf-weekly-target").value || 1),
             interval_value: Number(document.getElementById("tf-ival").value || 1),
             interval_unit: document.getElementById("tf-iunit").value,
             weekdays,
@@ -1045,6 +1115,11 @@
 
     // Weekend Planner Modal
     window.openWeekendPlanner = async function () {
+        const prompts = (appState && appState.planner_prompts) || {};
+        const titleEl = document.getElementById("weekend-modal-title");
+        if (titleEl) {
+            titleEl.textContent = prompts.has_weekend_plan ? "✏️ Review / Edit Weekend Plan" : "☀️ Plan My Weekend";
+        }
         document.getElementById("weekend-modal").classList.remove("hidden");
         const body = document.getElementById("weekend-modal-body");
         body.innerHTML = `<div class="loading-state">Loading weekend weather &amp; chores...</div>`;
@@ -1065,6 +1140,14 @@
         }
     };
 
+    window.updateWeekendCapHours = function (dayKey, val) {
+        if (!weekendPlannerData) return;
+        const hrs = Math.max(0.5, Math.min(16, Number(val || 0)));
+        if (dayKey === "sat") weekendPlannerData.sat_hours = hrs;
+        else weekendPlannerData.sun_hours = hrs;
+        renderWeekendPlannerBody();
+    };
+
     function renderWeekendPlannerBody() {
         const d = weekendPlannerData;
         const body = document.getElementById("weekend-modal-body");
@@ -1072,8 +1155,10 @@
         const satW = w.saturday;
         const sunW = w.sunday;
 
-        const satCap = Math.round((d.sat_hours || 3) * 60);
-        const sunCap = Math.round((d.sun_hours || 2) * 60);
+        const satHours = Number(d.sat_hours ?? 8.0);
+        const sunHours = Number(d.sun_hours ?? 4.0);
+        const satCap = Math.round(satHours * 60);
+        const sunCap = Math.round(sunHours * 60);
         let satUsed = 0;
         let sunUsed = 0;
         (d.candidates || []).forEach((c) => {
@@ -1111,6 +1196,7 @@
                         <div class="planner-row-info">
                             <div class="planner-row-title">${escapeHtml(c.title)}</div>
                             <div class="task-meta" style="margin-top:0.2rem;">
+                                ${c.urgency ? renderUrgencyChip(c.urgency) : ""}
                                 ${c.is_overdue ? `<span class="badge badge-overdue">Overdue ${c.days_overdue}d</span>` : ""}
                                 <span class="badge">⏱ ${c.estimated_minutes ? formatTaskEstimate(c) : "30m"}</span>
                                 ${c.outdoor ? `<span class="badge">☀️ Outdoor</span>` : ""}
@@ -1134,11 +1220,17 @@
 
             <div class="form-grid-2">
                 <div>
-                    <div class="budget-bar-row"><span>Saturday Load</span><span>${formatMinutes(satUsed)} / ${formatMinutes(satCap)}</span></div>
+                    <div class="cap-adjust-box">
+                        <span style="font-size:0.78rem;font-weight:600;">Sat: ${formatMinutes(satUsed)} / ${satHours}h</span>
+                        <label class="cap-adjust-input">Max <input type="number" min="0.5" max="16" step="0.5" value="${satHours}" onchange="updateWeekendCapHours('sat', this.value)"> h</label>
+                    </div>
                     <div class="budget-track"><div class="budget-fill ${satUsed > satCap ? "over" : ""}" style="width:${Math.min(100, Math.round((satUsed / Math.max(1, satCap)) * 100))}%"></div></div>
                 </div>
                 <div>
-                    <div class="budget-bar-row"><span>Sunday Load</span><span>${formatMinutes(sunUsed)} / ${formatMinutes(sunCap)}</span></div>
+                    <div class="cap-adjust-box">
+                        <span style="font-size:0.78rem;font-weight:600;">Sun: ${formatMinutes(sunUsed)} / ${sunHours}h</span>
+                        <label class="cap-adjust-input">Max <input type="number" min="0.5" max="16" step="0.5" value="${sunHours}" onchange="updateWeekendCapHours('sun', this.value)"> h</label>
+                    </div>
                     <div class="budget-track"><div class="budget-fill ${sunUsed > sunCap ? "over" : ""}" style="width:${Math.min(100, Math.round((sunUsed / Math.max(1, sunCap)) * 100))}%"></div></div>
                 </div>
             </div>
@@ -1183,11 +1275,16 @@
         try {
             const res = await apiFetch("/tasks/api/weekend-planner/apply", {
                 method: "POST",
-                body: { assignments: weekendAssignments },
+                body: {
+                    assignments: weekendAssignments,
+                    sat_hours: weekendPlannerData ? weekendPlannerData.sat_hours : 8.0,
+                    sun_hours: weekendPlannerData ? weekendPlannerData.sun_hours : 4.0,
+                },
             });
             appState = res.state;
             closeModal("weekend-modal");
             renderAll();
+            if (window.refreshCompanion) window.refreshCompanion();
             showToast(`Weekend plan saved (${res.updated} tasks updated)`);
         } catch (e) {
             showToast(e.message);
@@ -1199,7 +1296,7 @@
         const prompts = (appState && appState.planner_prompts) || {};
         const titleEl = document.getElementById("week-modal-title");
         if (titleEl) {
-            titleEl.textContent = prompts.is_friday ? "📅 Plan Next Week (Work)" : "📅 Plan My Week (Work)";
+            titleEl.textContent = `📅 ${prompts.week_planner_label || "Plan My Week"} (Work)`;
         }
         const workTasks = (appState.tasks || []).filter(
             (t) => t.section === "work" && (t.status === "active" || t.status === "backlog") && !t.completed_today

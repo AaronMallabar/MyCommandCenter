@@ -121,6 +121,17 @@ def api_complete_task(task_id):
     return jsonify(res)
 
 
+@tasks_bp.route("/api/tasks/<task_id>/dismiss", methods=["POST"])
+@tasks_login_required
+def api_dismiss_task(task_id):
+    payload = request.get_json(silent=True) or {}
+    undo = bool(payload.get("undo", False))
+    res = engine.dismiss_task_today(task_id, undo=undo)
+    if not res:
+        return jsonify({"error": "Task not found"}), 404
+    return jsonify(res)
+
+
 @tasks_bp.route("/api/tasks/<task_id>/subtasks/<subtask_id>/toggle", methods=["POST"])
 @tasks_login_required
 def api_toggle_subtask(task_id, subtask_id):
@@ -195,7 +206,11 @@ def api_weekend_planner_apply():
     assignments = payload.get("assignments") or {}
     if not isinstance(assignments, dict):
         return jsonify({"error": "assignments must be an object"}), 400
-    updated = engine.apply_weekend_plan(assignments)
+    updated = engine.apply_weekend_plan(
+        assignments,
+        sat_hours=payload.get("sat_hours"),
+        sun_hours=payload.get("sun_hours"),
+    )
     return jsonify({"updated": updated, "state": engine.get_full_state()})
 
 
