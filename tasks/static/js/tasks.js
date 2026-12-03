@@ -444,6 +444,10 @@
     function renderActiveTab() {
         const container = document.getElementById("tab-content");
         if (!appState) return;
+        const mainEl = document.querySelector(".tasks-main");
+        if (mainEl) {
+            mainEl.classList.toggle("wide-board-mode", activeTab === "work" && workViewMode === "board");
+        }
         if (activeTab === "today") renderTodayView(container);
         else if (activeTab === "habits") renderHabitsView(container);
         else if (activeTab === "house") renderHouseView(container);
@@ -699,6 +703,7 @@
         if (workViewMode === "board") {
             html += renderWorkBoardHtml(allWork, projects, sortWork);
             container.innerHTML = html;
+            initWhiteboardDotRail();
             return;
         }
 
@@ -848,13 +853,77 @@
             `;
         }).join("");
 
+        const dotsHtml = cols.map((col, idx) => `
+            <button type="button" class="wb-dot-btn ${idx === 0 ? "active" : ""}" data-wb-col-idx="${idx}" onclick="scrollToBoardCol(${idx})" aria-label="Jump to ${escapeHtml(col.name)}">
+                <span class="wb-dot-tip">${escapeHtml(col.name)}</span>
+            </button>
+        `).join("");
+
         return `
             <div class="whiteboard-grid">
                 ${colHtml}
                 <button type="button" class="wb-add-col-btn" onclick="openProjectModal()">+ Add Project Column</button>
             </div>
+            ${cols.length > 1 ? `<div id="wb-dot-rail" class="wb-dot-rail" aria-label="Project sections">${dotsHtml}</div>` : ""}
         `;
     }
+
+    let _wbScrollTimer = null;
+    let _wbScrollBound = false;
+
+    function updateWhiteboardDotRail(highlightScroll) {
+        const rail = document.getElementById("wb-dot-rail");
+        if (!rail) return;
+        const cols = Array.from(document.querySelectorAll(".whiteboard-col"));
+        const dots = Array.from(rail.querySelectorAll(".wb-dot-btn"));
+        if (!cols.length || !dots.length) return;
+
+        if (highlightScroll) {
+            rail.classList.add("is-scrolling");
+            clearTimeout(_wbScrollTimer);
+            _wbScrollTimer = setTimeout(() => {
+                const r = document.getElementById("wb-dot-rail");
+                if (r) r.classList.remove("is-scrolling");
+            }, 900);
+        }
+
+        const anchorY = window.innerHeight * 0.35;
+        let bestIdx = 0;
+        let bestDist = Number.POSITIVE_INFINITY;
+        cols.forEach((col, idx) => {
+            const rect = col.getBoundingClientRect();
+            const centerY = rect.top + rect.height / 2;
+            const dist = Math.abs(centerY - anchorY);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = idx;
+            }
+        });
+
+        dots.forEach((dot, idx) => {
+            dot.classList.toggle("active", idx === bestIdx);
+        });
+    }
+
+    function initWhiteboardDotRail() {
+        updateWhiteboardDotRail(false);
+        if (!_wbScrollBound) {
+            _wbScrollBound = true;
+            window.addEventListener("scroll", () => {
+                if (activeTab === "work" && workViewMode === "board") {
+                    updateWhiteboardDotRail(true);
+                }
+            }, { passive: true });
+        }
+    }
+
+    window.scrollToBoardCol = function (idx) {
+        const cols = document.querySelectorAll(".whiteboard-col");
+        const target = cols[idx];
+        if (!target) return;
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        updateWhiteboardDotRail(true);
+    };
 
     window.setWorkViewMode = function (mode) {
         workViewMode = mode === "board" ? "board" : "list";
