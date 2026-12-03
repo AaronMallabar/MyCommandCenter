@@ -39,6 +39,7 @@ DEFAULT_EDITORIAL_SETTINGS = {
     "custom_rss_feeds": [],
     "liked_topics": [],
     "disliked_topics": [],
+    "read_later_topics": [],
     "enabled_comics": ["xkcd", "calvinandhobbes", "peanuts", "garfield"],
     "ai_model": "gemini-3.5-flash",
 }
@@ -119,7 +120,7 @@ def save_editorial_settings(data):
                 except (TypeError, ValueError):
                     pass
 
-    list_fields = ["sports_interests", "curiosity_topics", "liked_topics", "disliked_topics", "enabled_comics"]
+    list_fields = ["sports_interests", "curiosity_topics", "liked_topics", "disliked_topics", "read_later_topics", "enabled_comics"]
     for field in list_fields:
         if field in data and isinstance(data[field], list):
             cleaned = [str(item).strip() for item in data[field] if str(item).strip()]
@@ -138,6 +139,29 @@ def save_editorial_settings(data):
 
     _write_json(SETTINGS_FILE, current)
     return current
+
+
+def add_read_later_topic(topic):
+    """Append a topic to read_later_topics (case-insensitive dedup)."""
+    t = str(topic or "").strip()
+    if not t:
+        return load_editorial_settings().get("read_later_topics", [])
+    settings = load_editorial_settings()
+    existing = settings.get("read_later_topics") or []
+    if not any(x.lower() == t.lower() for x in existing):
+        existing.append(t[:80])
+        save_editorial_settings({"read_later_topics": existing})
+    return existing
+
+
+def remove_read_later_topic(topic):
+    """Remove a topic from read_later_topics."""
+    t = str(topic or "").strip().lower()
+    settings = load_editorial_settings()
+    existing = settings.get("read_later_topics") or []
+    filtered = [x for x in existing if x.lower() != t]
+    save_editorial_settings({"read_later_topics": filtered})
+    return filtered
 
 
 def _edition_path(date_str):

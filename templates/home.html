@@ -6,12 +6,12 @@
     <meta name="theme-color" content="#0b1120">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="Aaron's Suite">
+    <meta name="apple-mobile-web-app-title" content="Command Center">
     <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='logo.png') }}">
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='logo.png') }}">
 
-    <title>Aaron's Personal Suite — Home &amp; Global Settings</title>
+    <title>Aaron's Command Center — Home &amp; Global Settings</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -657,7 +657,7 @@
         </div>
 
         <header class="hero-header">
-            <div class="hero-kicker">Personal Suite • Home &amp; Global Control</div>
+            <div class="hero-kicker">Aaron's Command Center • Home &amp; Global Control</div>
             <h1 class="hero-title">Choose Your Workspace</h1>
             <p class="hero-subtitle">Jump directly into your Fitness &amp; Health analytics or today's Daily Dispatch broadsheet, or manage app-wide software updates, AI models, and backups below.</p>
         </header>
@@ -1003,12 +1003,28 @@
                 if (!sel) return;
 
                 sel.innerHTML = '';
+                const groupOrder = ['Recommended / Daily Drivers', 'Reasoning & Pro', 'Live / Specialized'];
+                const grouped = {};
                 _availableModels.forEach((m) => {
-                    const opt = document.createElement('option');
-                    opt.value = m.id;
-                    opt.textContent = m.name;
-                    if (m.id === s.ai_model) opt.selected = true;
-                    sel.appendChild(opt);
+                    const grp = m.group || 'Other Models';
+                    if (!grouped[grp]) grouped[grp] = [];
+                    grouped[grp].push(m);
+                });
+                const orderedGroups = [
+                    ...groupOrder.filter((g) => grouped[g] && grouped[g].length),
+                    ...Object.keys(grouped).filter((g) => !groupOrder.includes(g)),
+                ];
+                orderedGroups.forEach((grpName) => {
+                    const og = document.createElement('optgroup');
+                    og.label = grpName;
+                    grouped[grpName].forEach((m) => {
+                        const opt = document.createElement('option');
+                        opt.value = m.id;
+                        opt.textContent = m.name;
+                        if (m.id === s.ai_model) opt.selected = true;
+                        og.appendChild(opt);
+                    });
+                    sel.appendChild(og);
                 });
                 if (s.ai_model && !Array.from(sel.options).some((o) => o.value === s.ai_model)) {
                     const extra = document.createElement('option');

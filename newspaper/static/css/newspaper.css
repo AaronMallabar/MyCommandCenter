@@ -1237,3 +1237,93 @@ body {
         display: none;
     }
 }
+
+.quick-tag-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.55rem;
+}
+
+.quick-tag-btn {
+    border: 1px solid var(--np-rule-soft);
+    background: rgba(56, 189, 248, 0.08);
+    color: var(--np-accent);
+    font-family: var(--np-font-mono);
+    font-size: 0.72rem;
+    padding: 0.22rem 0.55rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.quick-tag-btn:hover {
+    background: rgba(56, 189, 248, 0.2);
+}
+
+.quick-read-banner {
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(56, 189, 248, 0.09));
+    border: 1px solid rgba(245, 158, 11, 0.32);
+    border-radius: 0.9rem;
+    padding: 1rem 1.2rem;
+    margin-bottom: 1.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.read-later-box {
+    background: var(--np-bg-card);
+    border: 1px solid var(--np-rule-soft);
+    border-radius: 0.85rem;
+    padding: 0.85rem 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.read-later-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-top: 0.65rem;
+}
+
+.read-later-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    color: var(--np-ink-primary);
+    font-size: 0.78rem;
+}
+
+.read-later-chip button {
+    border: none;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font-size: 0.78rem;
+    padding: 0;
+}
+
+.tag-filter-btn {
+    border: 1px solid var(--np-rule-soft);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--np-ink-muted);
+    font-family: var(--np-font-mono);
+    font-size: 0.72rem;
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    cursor: pointer;
+}
+
+.tag-filter-btn.active {
+    background: var(--np-accent);
+    color: #0f172a;
+    border-color: var(--np-accent);
+    font-weight: 700;
+}

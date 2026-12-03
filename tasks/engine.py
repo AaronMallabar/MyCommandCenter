@@ -3,6 +3,7 @@ import copy
 import json
 import logging
 import os
+import re
 import time
 import urllib.request
 import uuid
@@ -54,6 +55,11 @@ WMO_WEATHER_CODES = {
 
 _WEATHER_CACHE = {"ts": 0.0, "data": None}
 WEATHER_CACHE_TTL_SEC = 1800
+FOOD_LOGS_FILE = "food_logs.json"
+ACTIVITIES_DIR = os.path.join("garmin_cache", "activities")
+HYDRATION_DIR = os.path.join("garmin_cache", "hydration")
+STEPS_DIR = os.path.join("garmin_cache", "steps")
+STATS_DIR = os.path.join("garmin_cache", "stats")
 
 
 def parse_iso_date(val):
@@ -106,9 +112,14 @@ def next_weekend_dates(today=None):
     return sat + timedelta(days=7), sun + timedelta(days=7)
 
 
-def default_points_for_task(section, priority=3, estimated_minutes=None, interval_value=1, interval_unit="days"):
-    """Compute sensible default points for a task when not explicitly specified."""
+def default_points_for_task(section, priority=3, estimated_minutes=None, interval_value=1, interval_unit="days", schedule_type="one_off"):
+    """Compute sensible default points scaled by effort, priority, and recurrence."""
+    mins = int(estimated_minutes) if estimated_minutes else 0
     if section == "habits":
+        if schedule_type == "weekly_target":
+            return 25
+        if mins and mins <= 5:
+            return 5
         return 10
     if section == "house":
         days_approx = int(interval_value or 1)
@@ -116,27 +127,25 @@ def default_points_for_task(section, priority=3, estimated_minutes=None, interva
             days_approx *= 7
         elif interval_unit == "months":
             days_approx *= 30
-        base = 20 if days_approx >= 14 else 15
-        if estimated_minutes and int(estimated_minutes) >= 45:
+        base = 25 if days_approx >= 14 else 20
+        if mins >= 120:
+            base += 35
+        elif mins >= 60:
+            base += 20
+        elif mins >= 30:
             base += 10
-        elif estimated_minutes and int(estimated_minutes) >= 25:
-            base += 5
         return base
     # work
-    prio_base = {1: 30, 2: 20, 3: 15, 4: 10}.get(int(priority or 3), 15)
+    prio_base = {1: 40, 2: 30, 3: 20, 4: 10}.get(int(priority or 3), 20)
     time_bonus = 0
-    if estimated_minutes:
-        mins = int(estimated_minutes)
-        if mins >= 480:
-            time_bonus = 30
-        elif mins >= 240:
-            time_bonus = 20
-        elif mins >= 90:
-            time_bonus = 15
-        elif mins >= 45:
-            time_bonus = 10
-        elif mins >= 25:
-            time_bonus = 5
+    if mins >= 480:
+        time_bonus = 50
+    elif mins >= 240:
+        time_bonus = 35
+    elif mins >= 60:
+        time_bonus = 20
+    elif mins >= 30:
+        time_bonus = 10
     return prio_base + time_bonus
 
 
@@ -249,12 +258,12 @@ def normalize_task(raw, existing=None):
 
     pts_raw = raw.get("points", base.get("points"))
     if pts_raw in (None, "", "null", 0):
-        points = default_points_for_task(section, priority, estimated_minutes, interval_value, interval_unit)
+        points = default_points_for_task(section, priority, estimated_minutes, interval_value, interval_unit, schedule_type)
     else:
         try:
             points = max(1, min(500, int(pts_raw)))
         except (TypeError, ValueError):
-            points = default_points_for_task(section, priority, estimated_minutes, interval_value, interval_unit)
+            points = default_points_for_task(section, priority, estimated_minutes, interval_value, interval_unit, schedule_type)
 
     due_raw = raw.get("due_date", base.get("due_date"))
     due_parsed = parse_iso_date(due_raw)
@@ -521,7 +530,7 @@ def _weekly_counts_for_week(completions, today):
     return totals
 
 
-def hydrate_tasks(tasks, completions, settings, today=None):
+def hydrate_tasks(tasks, completions, settings, today=None, sync_progress=None):
     """Enrich tasks with today's status, overdue state, urgency zone, weekly progress, and Today-tab visibility."""
     today = today or storage.get_today_date()
     today_str = today.isoformat()
@@ -529,7 +538,9 @@ def hydrate_tasks(tasks, completions, settings, today=None):
     today_rec = completions.get(today_str, {}) if isinstance(completions, dict) else {}
     today_counts = today_rec.get("counts", {}) if isinstance(today_rec, dict) else {}
     today_dismissed = today_rec.get("dismissed", {}) if isinstance(today_rec, dict) else {}
+    today_auto_synced = today_rec.get("auto_synced", {}) if isinstance(today_rec, dict) else {}
     week_counts_map = _weekly_counts_for_week(completions, today)
+    sync_progress_map = sync_progress if isinstance(sync_progress, dict) else {}
 
     hydrated = []
     for raw in tasks:
@@ -612,6 +623,10 @@ def hydrate_tasks(tasks, completions, settings, today=None):
         t["week_count"] = week_count
         t["week_met"] = week_met
         t["bonus_count"] = bonus_count
+        sp = sync_progress_map.get(tid)
+        t["auto_synced"] = today_auto_synced.get(tid)
+        t["auto_sync_label"] = sp.get("label") if sp else None
+        t["auto_sync_source"] = sp.get("source") if sp else None
         t["urgency"] = compute_chore_urgency(t, today)
         hydrated.append(t)
 
@@ -760,6 +775,395 @@ def get_planner_prompts(today=None, settings=None, tasks=None):
     }
 
 
+def _count_meals_today(today_str):
+    """Count distinct daily meal slots (breakfast/lunch/dinner with calories > 0) and total food entries today."""
+    if not FOOD_LOGS_FILE or not os.path.exists(FOOD_LOGS_FILE):
+        return 0, 0
+    try:
+        with open(FOOD_LOGS_FILE, "r", encoding="utf-8") as f:
+            logs = json.load(f)
+        if not isinstance(logs, list):
+            return 0, 0
+        slots = set()
+        fallback_unslotted = 0
+        total_entries = 0
+        for e in logs:
+            if not isinstance(e, dict) or e.get("date") != today_str:
+                continue
+            total_entries += 1
+            if float(e.get("calories") or 0) <= 0:
+                continue
+            t_str = str(e.get("time") or "").strip()
+            hour = None
+            if ":" in t_str:
+                try:
+                    hour = int(t_str.split(":", 1)[0])
+                except (ValueError, TypeError):
+                    hour = None
+            if hour is not None and 4 <= hour < 11:
+                slots.add("breakfast")
+            elif hour is not None and 11 <= hour < 16:
+                slots.add("lunch")
+            elif hour is not None and 16 <= hour <= 23:
+                slots.add("dinner")
+            else:
+                fallback_unslotted += 1
+        meal_slots = min(3, len(slots) + fallback_unslotted)
+        return meal_slots, total_entries
+    except Exception:
+        return 0, 0
+
+
+def _read_garmin_month_day(cache_dir, today):
+    """Read a single date record from a monthly garmin_cache/<metric>/<YYYY-MM>.json file."""
+    if not cache_dir or not os.path.isdir(cache_dir):
+        return {}
+    fpath = os.path.join(cache_dir, f"{today.strftime('%Y-%m')}.json")
+    if not os.path.exists(fpath):
+        return {}
+    try:
+        with open(fpath, "r", encoding="utf-8") as f:
+            month_data = json.load(f)
+        if isinstance(month_data, dict):
+            rec = month_data.get(today.isoformat())
+            return rec if isinstance(rec, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def _get_hydration_oz_today(today):
+    """Return today's Garmin hydration intake in fluid ounces (0.0 if unavailable)."""
+    rec = _read_garmin_month_day(HYDRATION_DIR, today)
+    try:
+        intake_ml = float(rec.get("intake") or 0)
+    except (ValueError, TypeError):
+        intake_ml = 0.0
+    if intake_ml <= 0:
+        return 0.0
+    return round(intake_ml / 29.5735, 1)
+
+
+def _get_steps_today(today):
+    """Return today's Garmin step count from steps/ and stats/ monthly caches."""
+    steps_rec = _read_garmin_month_day(STEPS_DIR, today)
+    stats_rec = _read_garmin_month_day(STATS_DIR, today)
+    best = 0
+    for rec in (steps_rec, stats_rec):
+        for key in ("totalSteps", "steps"):
+            try:
+                val = int(float(rec.get(key) or 0))
+                if val > best:
+                    best = val
+            except (ValueError, TypeError):
+                continue
+    return best
+
+
+def _count_garmin_week_workouts(today):
+    """Count distinct running and cycling activities from Monday through today using local garmin_cache."""
+    week_start = today - timedelta(days=today.weekday())
+    week_start_str = week_start.isoformat()
+    today_str = today.isoformat()
+    runs = set()
+    rides = set()
+
+    if not ACTIVITIES_DIR or not os.path.isdir(ACTIVITIES_DIR):
+        return 0, 0
+
+    month_keys = {today.strftime("%Y-%m"), week_start.strftime("%Y-%m")}
+    for mk in month_keys:
+        fpath = os.path.join(ACTIVITIES_DIR, f"{mk}.json")
+        if not os.path.exists(fpath):
+            continue
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                continue
+            for day_key, acts in data.items():
+                d_str = str(day_key)[:10]
+                if not (week_start_str <= d_str <= today_str) or not isinstance(acts, list):
+                    continue
+                for act in acts:
+                    if not isinstance(act, dict):
+                        continue
+                    aid = str(act.get("activityId") or act.get("startTimeLocal") or f"{d_str}_{act.get('activityName', '')}")
+                    at = act.get("activityType")
+                    tk = str(at.get("typeKey", "") if isinstance(at, dict) else (at or "")).lower()
+                    an = str(act.get("activityName", "")).lower()
+                    if any(k in tk for k in ("running", "run", "treadmill", "trail")) or "run" in an:
+                        runs.add(aid)
+                    elif any(k in tk for k in ("cycling", "cycl", "bike", "biking", "virtual_ride", "indoor_cycling")) or any(k in an for k in ("ride", "cycling", "bike", "zwift")):
+                        rides.add(aid)
+        except Exception:
+            continue
+
+    return len(runs), len(rides)
+
+
+def _detect_fitness_link(task):
+    """Classify an active habit into one of the 4 Fitness-linked trackers, or return None."""
+    if task.get("status") != "active" or task.get("section") != "habits":
+        return None
+    low = (task.get("title") or "").lower()
+    stype = task.get("schedule_type", "one_off")
+
+    is_weekly_ctx = stype in ("weekly_target", "weekly") or any(k in low for k in ("weekly", "a week", "per week"))
+    has_run = any(k in low for k in ("run", "jog", "5k", "10k"))
+    has_bike = any(k in low for k in ("bike", "ride", "cycl", "zwift"))
+    if is_weekly_ctx and (has_run or has_bike):
+        if has_run and has_bike:
+            return "run_and_bike", {}
+        if has_run:
+            return "run", {}
+        return "bike", {}
+
+    if any(k in low for k in ("log food", "food log", "log meal", "3 meal", "meals", "track food", "track meal")):
+        return "meals", {"require_three": ("3" in low or "all meal" in low or "meals" in low)}
+
+    if any(k in low for k in ("water", "hydrat", "96oz", "96 oz")) or ("drink" in low and "oz" in low):
+        m = re.search(r'(\d+(?:\.\d+)?)\s*oz', low)
+        target_oz = float(m.group(1)) if m else 96.0
+        return "water", {"target_oz": max(1.0, target_oz)}
+
+    if "step" in low:
+        target_steps = 10000
+        km = re.search(r'(\d+(?:\.\d+)?)\s*k\b', low)
+        if km:
+            target_steps = max(100, int(round(float(km.group(1)) * 1000)))
+        else:
+            sm = re.search(r'(\d[\d,]{2,})', low)
+            if sm:
+                try:
+                    target_steps = max(100, int(sm.group(1).replace(",", "")))
+                except ValueError:
+                    target_steps = 10000
+        return "steps", {"target_steps": target_steps}
+
+    return None
+
+
+def _ensure_today_completion_record(completions, today_str):
+    rec = completions.setdefault(today_str, {
+        "counts": {},
+        "points": 0,
+        "completed_count": 0,
+        "completed_sections": {},
+        "undo_meta": {},
+        "dismissed": {},
+        "auto_synced": {},
+        "manual_override": {},
+    })
+    rec.setdefault("counts", {})
+    rec.setdefault("completed_sections", {})
+    rec.setdefault("dismissed", {})
+    rec.setdefault("auto_synced", {})
+    rec.setdefault("manual_override", {})
+    return rec
+
+
+def _apply_auto_daily_progress(t, completions, today, target_c, source_tag):
+    """Apply daily auto-sync increment with streak & point accounting. Returns True if mutated."""
+    today_str = today.isoformat()
+    rec = _ensure_today_completion_record(completions, today_str)
+    tid = t["id"]
+    tpd = max(1, int(t.get("times_per_day", 1) or 1))
+    pts_total = int(t.get("points", 10) or 10)
+    counts = rec["counts"]
+    old_c = max(0, min(tpd, int(counts.get(tid, 0) or 0)))
+    clamped = max(0, min(tpd, int(target_c)))
+    if clamped <= old_c:
+        return False
+
+    pts_delta = _points_for_count(pts_total, tpd, clamped) - _points_for_count(pts_total, tpd, old_c)
+    counts[tid] = clamped
+    rec["points"] = int(rec.get("points", 0) or 0) + pts_delta
+    rec["auto_synced"][tid] = source_tag
+    if old_c < tpd <= clamped:
+        prev_done = parse_iso_date(t.get("last_completed_date"))
+        if prev_done == today:
+            new_streak = max(1, int(t.get("streak", 0) or 0))
+        elif prev_done and (today - prev_done).days <= 2:
+            new_streak = int(t.get("streak", 0) or 0) + 1
+        else:
+            new_streak = 1
+        t["streak"] = new_streak
+        t["best_streak"] = max(int(t.get("best_streak", 0) or 0), new_streak)
+        t["total_completions"] = int(t.get("total_completions", 0) or 0) + 1
+        t["last_completed_date"] = today_str
+        rec["completed_sections"][tid] = "habits"
+        rec["completed_count"] = len(rec["completed_sections"])
+    t["updated_at"] = storage.get_now_iso()
+    return True
+
+
+def _apply_auto_weekly_progress(t, completions, today, garmin_cnt, cur_week_cnt, source_tag):
+    """Apply weekly auto-sync increment with bonus support & streak accounting. Returns True if mutated."""
+    if garmin_cnt <= cur_week_cnt:
+        return False
+    today_str = today.isoformat()
+    rec = _ensure_today_completion_record(completions, today_str)
+    tid = t["id"]
+    pts_total = int(t.get("points", 10) or 10)
+    counts = rec["counts"]
+    add_cnt = garmin_cnt - cur_week_cnt
+    old_c = max(0, int(counts.get(tid, 0) or 0))
+    new_c = min(10, old_c + add_cnt)
+    actual_add = new_c - old_c
+    if actual_add <= 0:
+        return False
+
+    counts[tid] = new_c
+    rec["points"] = int(rec.get("points", 0) or 0) + (actual_add * pts_total)
+    rec["auto_synced"][tid] = source_tag
+    if old_c == 0:
+        new_streak = max(1, int(t.get("streak", 0) or 0) + 1)
+        t["streak"] = new_streak
+        t["best_streak"] = max(int(t.get("best_streak", 0) or 0), new_streak)
+        rec["completed_sections"][tid] = "habits"
+        rec["completed_count"] = len(rec["completed_sections"])
+    t["total_completions"] = int(t.get("total_completions", 0) or 0) + actual_add
+    t["last_completed_date"] = today_str
+    t["updated_at"] = storage.get_now_iso()
+    return True
+
+
+def sync_external_habit_progress(tasks, completions, today):
+    """Auto-sync the 4 Fitness-linked habits (meals, water, steps, weekly run/bike) and return live progress metadata."""
+    today_str = today.isoformat()
+    meal_slots, total_food = _count_meals_today(today_str)
+    water_oz = _get_hydration_oz_today(today)
+    steps_today = _get_steps_today(today)
+    runs_week, rides_week = _count_garmin_week_workouts(today)
+
+    today_rec = completions.get(today_str, {}) if isinstance(completions, dict) else {}
+    dismissed_map = today_rec.get("dismissed", {}) if isinstance(today_rec, dict) else {}
+    manual_override = today_rec.get("manual_override", {}) if isinstance(today_rec, dict) else {}
+    week_counts_map = _weekly_counts_for_week(completions, today)
+
+    sync_progress = {}
+    changed = False
+
+    for t in tasks:
+        detected = _detect_fitness_link(t)
+        if not detected:
+            continue
+        tid = t.get("id")
+        kind, meta = detected
+        tpd = max(1, int(t.get("times_per_day", 1) or 1))
+        stype = t.get("schedule_type", "one_off")
+        can_mutate = (tid not in dismissed_map and tid not in manual_override)
+
+        if kind == "meals":
+            target_c = min(tpd, meal_slots) if tpd >= 2 else (1 if (meal_slots >= 3 if meta.get("require_three") else (meal_slots >= 1 or total_food >= 1)) else 0)
+            sync_progress[tid] = {
+                "source": "nutrition",
+                "label": f"{meal_slots}/3 meals",
+                "met": (meal_slots >= 3) if (tpd >= 2 or meta.get("require_three")) else (meal_slots >= 1 or total_food >= 1),
+            }
+            if can_mutate and target_c > 0:
+                changed = _apply_auto_daily_progress(t, completions, today, target_c, "nutrition") or changed
+
+        elif kind == "water":
+            target_oz = meta.get("target_oz", 96.0)
+            oz_met = (water_oz + 0.5) >= target_oz
+            if tpd == 1:
+                target_c = 1 if oz_met else 0
+            else:
+                step_oz = target_oz / tpd
+                target_c = tpd if oz_met else min(tpd - 1, int((water_oz + 0.5) / step_oz))
+            sync_progress[tid] = {
+                "source": "garmin",
+                "label": f"{int(round(water_oz))}/{int(round(target_oz))} oz",
+                "met": oz_met,
+            }
+            if can_mutate and target_c > 0:
+                changed = _apply_auto_daily_progress(t, completions, today, target_c, "garmin") or changed
+
+        elif kind == "steps":
+            target_steps = meta.get("target_steps", 10000)
+            steps_met = steps_today >= target_steps
+            if tpd == 1:
+                target_c = 1 if steps_met else 0
+            else:
+                target_c = tpd if steps_met else min(tpd - 1, int(steps_today / (target_steps / tpd)))
+            sync_progress[tid] = {
+                "source": "garmin",
+                "label": f"{steps_today:,}/{target_steps:,} steps",
+                "met": steps_met,
+            }
+            if can_mutate and target_c > 0:
+                changed = _apply_auto_daily_progress(t, completions, today, target_c, "garmin") or changed
+
+        elif kind == "run":
+            w_target = max(1, int(t.get("weekly_target", 1) or 1))
+            sync_progress[tid] = {
+                "source": "garmin",
+                "label": f"{runs_week} run{'s' if runs_week != 1 else ''}/wk",
+                "met": runs_week >= w_target,
+            }
+            if can_mutate and stype == "weekly_target" and runs_week > 0:
+                changed = _apply_auto_weekly_progress(t, completions, today, runs_week, week_counts_map.get(tid, 0), "garmin") or changed
+
+        elif kind == "bike":
+            w_target = max(1, int(t.get("weekly_target", 1) or 1))
+            sync_progress[tid] = {
+                "source": "garmin",
+                "label": f"{rides_week} ride{'s' if rides_week != 1 else ''}/wk",
+                "met": rides_week >= w_target,
+            }
+            if can_mutate and stype == "weekly_target" and rides_week > 0:
+                changed = _apply_auto_weekly_progress(t, completions, today, rides_week, week_counts_map.get(tid, 0), "garmin") or changed
+
+        elif kind == "run_and_bike":
+            both_met = runs_week >= 1 and rides_week >= 1
+            sync_progress[tid] = {
+                "source": "garmin",
+                "label": f"{runs_week} run · {rides_week} ride",
+                "met": both_met,
+            }
+            if can_mutate:
+                if stype == "weekly_target":
+                    w_target = max(1, int(t.get("weekly_target", 1) or 1))
+                    target_w = (min(1, runs_week) + min(1, rides_week)) if w_target >= 2 else (1 if both_met else 0)
+                    if target_w > 0:
+                        changed = _apply_auto_weekly_progress(t, completions, today, target_w, week_counts_map.get(tid, 0), "garmin") or changed
+                else:
+                    target_c = (min(1, runs_week) + min(1, rides_week)) if tpd >= 2 else (1 if both_met else 0)
+                    if target_c > 0:
+                        changed = _apply_auto_daily_progress(t, completions, today, target_c, "garmin") or changed
+
+    if changed:
+        storage.save_tasks(tasks)
+        storage.save_completions(completions)
+    return sync_progress
+
+
+def get_cached_weather_cue(today=None):
+    """Return lightweight cached weather cue (no network calls) for outdoor house chores."""
+    today = today or storage.get_today_date()
+    sat, _ = upcoming_weekend_dates(today)
+    sat_str = sat.isoformat()
+
+    cue = {"saturday": None, "sunday": None, "today": None}
+    if _WEATHER_CACHE["data"] and _WEATHER_CACHE["data"].get("sat_date") == sat_str:
+        w = _WEATHER_CACHE["data"]
+        cue["saturday"] = w.get("saturday")
+        cue["sunday"] = w.get("sunday")
+
+    ed_path = os.path.join("garmin_cache", "newspaper", "editions", f"{today.isoformat()}.json")
+    if os.path.exists(ed_path):
+        try:
+            with open(ed_path, "r", encoding="utf-8") as f:
+                ed = json.load(f)
+            if isinstance(ed, dict) and isinstance(ed.get("weather"), dict):
+                cue["today"] = ed["weather"]
+        except Exception:
+            pass
+    return cue
+
+
 def get_full_state():
     """Return full Task Manager state payload for the UI."""
     today = storage.get_today_date()
@@ -768,7 +1172,9 @@ def get_full_state():
     completions = storage.load_completions()
     settings = storage.load_settings()
 
-    hydrated = hydrate_tasks(tasks, completions, settings, today)
+    sync_progress = sync_external_habit_progress(tasks, completions, today)
+
+    hydrated = hydrate_tasks(tasks, completions, settings, today, sync_progress=sync_progress)
     summary = build_today_summary(hydrated, completions, settings, today)
     prompts = get_planner_prompts(today, settings=settings, tasks=tasks)
 
@@ -779,6 +1185,7 @@ def get_full_state():
         "settings": settings,
         "today_summary": summary,
         "planner_prompts": prompts,
+        "weather_cue": get_cached_weather_cue(today),
     }
 
 
@@ -788,7 +1195,8 @@ def get_tasks_home_summary():
     tasks = storage.load_tasks()
     completions = storage.load_completions()
     settings = storage.load_settings()
-    hydrated = hydrate_tasks(tasks, completions, settings, today)
+    sync_progress = sync_external_habit_progress(tasks, completions, today)
+    hydrated = hydrate_tasks(tasks, completions, settings, today, sync_progress=sync_progress)
     summary = build_today_summary(hydrated, completions, settings, today)
     summary["total_tasks"] = sum(1 for t in tasks if t.get("status") in ("active", "backlog"))
     return summary
@@ -806,32 +1214,57 @@ def create_task(payload):
     return task
 
 
-def reorder_tasks(ordered_ids, status_overrides=None):
-    """Persist new drag-and-drop sort_order and optional status transitions (e.g. This Week <-> Backlog)."""
+def reorder_tasks(ordered_ids, status_overrides=None, project_overrides=None, time_of_day_overrides=None):
+    """Persist new drag-and-drop sort_order and optional status, project, or time-of-day transitions."""
+    if ordered_ids is None:
+        ordered_ids = []
     if not isinstance(ordered_ids, list):
         raise ValueError("ordered_ids must be a list")
     overrides = status_overrides if isinstance(status_overrides, dict) else {}
+    proj_overrides = project_overrides if isinstance(project_overrides, dict) else {}
+    tod_overrides = time_of_day_overrides if isinstance(time_of_day_overrides, dict) else {}
 
     tasks = storage.load_tasks()
+    valid_project_ids = {p.get("id") for p in storage.load_projects()}
     by_id = {t.get("id"): t for t in tasks}
     now_iso = storage.get_now_iso()
-    updated = 0
+    updated_ids = set()
 
     for idx, tid in enumerate(ordered_ids):
         t = by_id.get(tid)
         if not t:
             continue
         t["sort_order"] = (idx + 1) * 10
+        updated_ids.add(tid)
+
+    all_override_ids = set(overrides.keys()) | set(proj_overrides.keys()) | set(tod_overrides.keys())
+    for tid in all_override_ids:
+        t = by_id.get(tid)
+        if not t:
+            continue
         if tid in overrides and overrides[tid] in ("active", "backlog"):
             new_st = overrides[tid]
             t["status"] = new_st
             if new_st == "backlog":
                 t["planned_day"] = None
-        t["updated_at"] = now_iso
-        updated += 1
+            updated_ids.add(tid)
+        if tid in proj_overrides:
+            new_pid = proj_overrides[tid]
+            if new_pid in valid_project_ids:
+                t["project_id"] = new_pid
+                updated_ids.add(tid)
+            elif new_pid in (None, ""):
+                t["project_id"] = None
+                updated_ids.add(tid)
+        if tid in tod_overrides and tod_overrides[tid] in VALID_TIME_OF_DAY:
+            t["time_of_day"] = tod_overrides[tid]
+            updated_ids.add(tid)
+
+    for tid in updated_ids:
+        by_id[tid]["updated_at"] = now_iso
 
     storage.save_tasks(tasks)
-    return updated
+    return len(updated_ids)
 
 
 def get_week_review_data():
@@ -970,9 +1403,13 @@ def toggle_completion(task_id, delta=1):
     sections_map = rec.setdefault("completed_sections", {})
     undo_meta = rec.setdefault("undo_meta", {})
     dismissed_map = rec.setdefault("dismissed", {})
+    manual_override = rec.setdefault("manual_override", {})
 
     if int(delta) > 0:
         dismissed_map.pop(task_id, None)
+        manual_override.pop(task_id, None)
+    elif int(delta) < 0:
+        manual_override[task_id] = True
 
     if stype == "weekly_target":
         old_count = max(0, int(counts.get(task_id, 0) or 0))
@@ -1292,7 +1729,7 @@ def delete_project(project_id):
 
 
 def compute_stats():
-    """Compute 12-week heatmap, streaks, 14-day points bars, and section breakdowns."""
+    """Compute Mon-Sun aligned 12-week heatmap, streaks, 30d rate, 14-day bars, and section breakdowns."""
     today = storage.get_today_date()
     tasks = storage.load_tasks()
     completions = storage.load_completions()
@@ -1300,14 +1737,15 @@ def compute_stats():
     goal = int(settings.get("daily_points_goal", 100) or 100)
 
     heatmap = []
-    start_day = today - timedelta(days=83)
+    start_day = today - timedelta(days=today.weekday() + 77)  # Monday 11 weeks ago -> 12 full Mon-Sun weeks
     for i in range(84):
         d = start_day + timedelta(days=i)
         d_str = d.isoformat()
-        rec = completions.get(d_str, {}) if isinstance(completions, dict) else {}
+        is_future = d > today
+        rec = completions.get(d_str, {}) if (isinstance(completions, dict) and not is_future) else {}
         pts = int(rec.get("points", 0) or 0)
         cnt = int(rec.get("completed_count", 0) or 0)
-        if pts <= 0 and cnt <= 0:
+        if is_future or (pts <= 0 and cnt <= 0):
             level = 0
         elif pts < goal * 0.35:
             level = 1
@@ -1319,15 +1757,22 @@ def compute_stats():
             level = 4
         heatmap.append({
             "date": d_str,
+            "month": d.strftime("%b"),
+            "day": d.day,
             "weekday": d.weekday(),
             "points": pts,
             "completed_count": cnt,
             "level": level,
+            "is_future": is_future,
         })
 
-    bars_14d = heatmap[-14:]
-    points_7d = sum(item["points"] for item in heatmap[-7:])
-    points_30d = sum(item["points"] for item in heatmap[-30:])
+    past_cells = [c for c in heatmap if not c["is_future"]]
+    bars_14d = past_cells[-14:]
+    last_30 = past_cells[-30:]
+    points_7d = sum(item["points"] for item in past_cells[-7:])
+    points_30d = sum(item["points"] for item in last_30)
+    active_days_30d = sum(1 for item in last_30 if item["points"] > 0 or item["completed_count"] > 0)
+    completion_rate_30d = round((active_days_30d / max(1, len(last_30))) * 100)
 
     sec_7d = {"habits": 0, "house": 0, "work": 0}
     sec_30d = {"habits": 0, "house": 0, "work": 0}
@@ -1364,6 +1809,8 @@ def compute_stats():
         "best_streak": best_streak,
         "points_7d": points_7d,
         "points_30d": points_30d,
+        "active_days_30d": active_days_30d,
+        "completion_rate_30d": completion_rate_30d,
         "heatmap": heatmap,
         "bars_14d": bars_14d,
         "section_7d": sec_7d,

@@ -6,6 +6,8 @@
     let activeTab = "today";
     let houseFilter = "all";
     let workProjectFilter = "all";
+    let workViewMode = localStorage.getItem("tasks_work_view_mode") || "list";
+    let openBoardComposerCol = null;
     let showBacklog = true;
     let completedTrayOpen = false;
     let dismissedTrayOpen = false;
@@ -221,7 +223,11 @@
     function renderPlannerBanner() {
         const slot = document.getElementById("planner-banner-slot");
         const p = appState.planner_prompts || {};
-        if (!p.show_weekend_prompt && !p.show_week_prompt && !p.show_review_prompt) {
+        const showWeekendBtn = p.show_weekend_prompt && activeTab !== "house";
+        const showWeekBtn = p.show_week_prompt && activeTab !== "work";
+        const showReviewBtn = p.show_review_prompt && activeTab !== "work";
+
+        if (!showWeekendBtn && !showWeekBtn && !showReviewBtn) {
             slot.innerHTML = "";
             return;
         }
@@ -230,9 +236,9 @@
         let msg = "";
         if (p.is_friday) {
             msg = "<strong>Friday Wrap-Up:</strong> Review what you accomplished this week, plan next week's priorities, or map out weekend chores.";
-        } else if (p.show_weekend_prompt) {
+        } else if (showWeekendBtn) {
             msg = "<strong>Weekend Approaching:</strong> Ready to plan realistic chores around the weekend weather?";
-        } else if (p.show_review_prompt) {
+        } else if (showReviewBtn) {
             msg = "<strong>Weekly Review:</strong> Look back at your wins and tidy up unfinished work before Monday.";
         } else {
             msg = "<strong>Work Week Planning:</strong> Review priorities, check time estimates, and push overflow to Backlog.";
@@ -242,9 +248,9 @@
             <div class="planner-banner">
                 <div class="planner-banner-text">${msg}</div>
                 <div class="planner-banner-actions">
-                    ${p.show_review_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekReview()">🧾 Review Week</button>` : ""}
-                    ${p.show_week_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">${p.has_week_plan ? "✏️" : "📅"} ${weekBtnLabel}</button>` : ""}
-                    ${p.show_weekend_prompt ? `<button type="button" class="cta-planner-btn" onclick="openWeekendPlanner()">${p.has_weekend_plan ? "✏️" : "☀️"} ${weekendBtnLabel}</button>` : ""}
+                    ${showReviewBtn ? `<button type="button" class="cta-planner-btn" onclick="openWeekReview()">🧾 Review Week</button>` : ""}
+                    ${showWeekBtn ? `<button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">${p.has_week_plan ? "✏️" : "📅"} ${weekBtnLabel}</button>` : ""}
+                    ${showWeekendBtn ? `<button type="button" class="cta-planner-btn" onclick="openWeekendPlanner()">${p.has_weekend_plan ? "✏️" : "☀️"} ${weekendBtnLabel}</button>` : ""}
                 </div>
             </div>
         `;
@@ -255,6 +261,7 @@
         document.querySelectorAll(".module-tab").forEach((btn) => {
             btn.classList.toggle("active", btn.dataset.tab === tab);
         });
+        renderPlannerBanner();
         if (tab === "stats") {
             loadStatsAndRender();
         } else {
@@ -346,6 +353,33 @@
         }
         if (task.outdoor) {
             badges.push(`<span class="badge">☀️ Outdoor</span>`);
+            const wc = (appState && appState.weather_cue) || {};
+            const p = (appState && appState.planner_prompts) || {};
+            let wInfo = null;
+            let wDay = "";
+            if (task.planned_day === p.weekend_sun && wc.sunday) {
+                wInfo = wc.sunday;
+                wDay = "Sun ";
+            } else if (wc.saturday) {
+                wInfo = wc.saturday;
+                wDay = "Sat ";
+            } else if (wc.today && (wc.today.temp_f !== undefined || wc.today.high_f !== undefined)) {
+                wInfo = wc.today;
+            }
+            if (wInfo) {
+                const temp = wInfo.high_f ?? wInfo.temp_f;
+                const rainTxt = wInfo.precip_pct >= 40 ? ` · ${wInfo.precip_pct}% rain` : "";
+                badges.push(`<span class="badge badge-weather">${wInfo.icon || "🌤️"} ${wDay}${temp != null ? `${temp}°F` : escapeHtml(wInfo.condition || "")}${rainTxt}</span>`);
+            }
+        }
+        if (task.auto_sync_label) {
+            if (task.auto_synced) {
+                badges.push(`<span class="badge badge-sync">🔄 ${escapeHtml(task.auto_sync_label)}</span>`);
+            } else {
+                badges.push(`<span class="badge badge-sync-live">📡 ${escapeHtml(task.auto_sync_label)}</span>`);
+            }
+        } else if (task.auto_synced) {
+            badges.push(`<span class="badge badge-sync">🔄 Auto (${escapeHtml(task.auto_synced)})</span>`);
         }
         if (task.last_completed_date && task.section === "house") {
             badges.push(`<span class="badge">Last: ${formatDisplayDate(task.last_completed_date)}</span>`);
@@ -377,9 +411,9 @@
         const clickDelta = done ? -1 : 1;
 
         return `
-            <div class="task-card ${done ? "is-done" : ""} ${dismissed ? "is-dismissed" : ""} ${task.is_overdue ? "is-overdue" : ""}" data-task-id="${task.id}">
+            <div class="task-card ${draggable ? "is-draggable" : ""} ${done ? "is-done" : ""} ${dismissed ? "is-dismissed" : ""} ${task.is_overdue ? "is-overdue" : ""}" data-task-id="${task.id}">
                 <div class="task-row">
-                    ${draggable ? `<span class="drag-handle" title="Drag to prioritize" aria-label="Drag to reorder">⋮⋮</span>` : ""}
+                    ${draggable ? `<span class="drag-handle" title="Drag to reorder or drop onto a project" aria-label="Drag to reorder">⋮⋮</span>` : ""}
                     <button type="button" class="check-btn ${done ? "done" : partial ? "partial" : ""}"
                         onclick="${dismissed ? `handleDismissToday('${task.id}', true)` : `handleCheckTap('${task.id}', ${clickDelta})`}"
                         title="${dismissed ? "Restore to Today" : done ? "Undo completion" : "Check off"}">
@@ -471,33 +505,41 @@
 
         if (habits.length > 0) {
             const todOrder = { morning: 0, anytime: 1, evening: 2 };
-            habits.sort((a, b) => (todOrder[a.time_of_day] ?? 1) - (todOrder[b.time_of_day] ?? 1));
+            habits.sort((a, b) => {
+                if ((a.sort_order ?? 1000) !== (b.sort_order ?? 1000)) return (a.sort_order ?? 1000) - (b.sort_order ?? 1000);
+                return (todOrder[a.time_of_day] ?? 1) - (todOrder[b.time_of_day] ?? 1);
+            });
             html += `
                 <div class="group-header">
                     <div class="group-title"><span>🔁</span> Daily Habits</div>
                     <div class="group-count">${habits.length} left</div>
                 </div>
-                <div class="task-list">${habits.map((t) => renderTaskCard(t, { allowNotToday: true })).join("")}</div>
+                <div class="task-list" data-drop-zone="today-habits">${habits.map((t) => renderTaskCard(t, { allowNotToday: true, draggable: true })).join("")}</div>
             `;
         }
 
         if (house.length > 0) {
+            house.sort((a, b) => (a.sort_order ?? 1000) - (b.sort_order ?? 1000));
             html += `
                 <div class="group-header">
                     <div class="group-title"><span>🏡</span> House &amp; Personal</div>
                     <div class="group-count">${house.length} planned/due</div>
                 </div>
-                <div class="task-list">${house.map((t) => renderTaskCard(t, { allowNotToday: true })).join("")}</div>
+                <div class="task-list" data-drop-zone="today-house">${house.map((t) => renderTaskCard(t, { allowNotToday: true, draggable: true })).join("")}</div>
             `;
         }
 
         if (work.length > 0) {
+            work.sort((a, b) => {
+                if ((a.sort_order ?? 1000) !== (b.sort_order ?? 1000)) return (a.sort_order ?? 1000) - (b.sort_order ?? 1000);
+                return (a.priority || 3) - (b.priority || 3);
+            });
             html += `
                 <div class="group-header">
                     <div class="group-title"><span>💼</span> Work Focus</div>
                     <div class="group-count">${work.length} queued</div>
                 </div>
-                <div class="task-list">${work.map((t) => renderTaskCard(t, { allowNotToday: true })).join("")}</div>
+                <div class="task-list" data-drop-zone="today-work">${work.map((t) => renderTaskCard(t, { allowNotToday: true, draggable: true })).join("")}</div>
             `;
         }
 
@@ -544,13 +586,17 @@
             { key: "evening", label: "🌙 Evening" },
         ];
         groups.forEach((g) => {
-            const list = habits.filter((h) => (h.time_of_day || "anytime") === g.key);
-            if (list.length > 0) {
-                html += `
-                    <div class="group-header"><div class="group-title">${g.label}</div><div class="group-count">${list.length}</div></div>
-                    <div class="task-list">${list.map((t) => renderTaskCard(t)).join("")}</div>
-                `;
-            }
+            const list = habits
+                .filter((h) => (h.time_of_day || "anytime") === g.key)
+                .sort((a, b) => (a.sort_order ?? 1000) - (b.sort_order ?? 1000));
+            html += `
+                <div class="group-header"><div class="group-title">${g.label}</div><div class="group-count">${list.length}</div></div>
+                <div class="task-list" data-drop-zone="habits-${g.key}">
+                    ${list.length > 0
+                        ? list.map((t) => renderTaskCard(t, { draggable: true })).join("")
+                        : `<div class="hint-txt" style="padding:0.6rem;border:1px dashed var(--border-soft);border-radius:0.85rem;text-align:center;">Drag habits here to move them to ${g.label.replace(/^[^\s]+\s/, "")}.</div>`}
+                </div>
+            `;
         });
         container.innerHTML = html;
     }
@@ -609,7 +655,9 @@
         const allWork = (appState.tasks || []).filter((t) => t.section === "work" && (t.status === "active" || t.status === "backlog"));
 
         let scoped = allWork;
-        if (workProjectFilter !== "all") {
+        if (workProjectFilter === "__none__") {
+            scoped = scoped.filter((t) => !t.project_id);
+        } else if (workProjectFilter !== "all") {
             scoped = scoped.filter((t) => t.project_id === workProjectFilter);
         }
 
@@ -632,6 +680,10 @@
         let html = `
             <div class="section-toolbar">
                 <div class="filter-pills">
+                    <div class="view-mode-toggle" role="tablist" aria-label="Work view mode">
+                        <button type="button" class="vmt-btn ${workViewMode === "list" ? "active" : ""}" onclick="setWorkViewMode('list')">📋 List</button>
+                        <button type="button" class="vmt-btn ${workViewMode === "board" ? "active" : ""}" onclick="setWorkViewMode('board')">🗒️ Whiteboard</button>
+                    </div>
                     <button type="button" class="filter-pill" onclick="openProjectModal()">+ Project</button>
                     <button type="button" class="filter-pill ${showBacklog ? "active" : ""}" onclick="toggleShowBacklog()">
                         ${showBacklog ? "Hide Backlog" : `Show Backlog (${backlogTasks.length})`}
@@ -642,10 +694,20 @@
                     <button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">📅 ${weekPlannerLabel}</button>
                 </div>
             </div>
+        `;
+
+        if (workViewMode === "board") {
+            html += renderWorkBoardHtml(allWork, projects, sortWork);
+            container.innerHTML = html;
+            return;
+        }
+
+        html += `
             <div class="filter-pills" style="margin-bottom:0.85rem;">
                 <button type="button" class="filter-pill ${workProjectFilter === "all" ? "active" : ""}" onclick="setWorkProject('all')">All Projects</button>
+                <button type="button" class="filter-pill ${workProjectFilter === "__none__" ? "active" : ""}" data-project-drop="" data-project-name="No Project" onclick="setWorkProject('__none__')" title="Filter or drop a task here to remove its project">No Project</button>
                 ${projects.map((p) => `
-                    <button type="button" class="filter-pill ${workProjectFilter === p.id ? "active" : ""}" onclick="setWorkProject('${p.id}')">
+                    <button type="button" class="filter-pill ${workProjectFilter === p.id ? "active" : ""}" data-project-drop="${escapeHtml(p.id)}" data-project-name="${escapeHtml(p.name)}" onclick="setWorkProject('${p.id}')" title="Click to filter or drag a task here to assign to ${escapeHtml(p.name)}">
                         <span class="proj-dot" style="background:${escapeHtml(p.color)}"></span>
                         ${escapeHtml(p.name)}
                     </button>
@@ -692,6 +754,182 @@
         container.innerHTML = html;
     }
 
+    function renderStickyNoteCard(task) {
+        const done = !!task.completed_today;
+        const prio = task.priority || 3;
+        const draggable = !done;
+        const est = formatTaskEstimate(task);
+        const isBacklog = task.status === "backlog";
+        const subs = task.subtasks || [];
+        const notesHtml = task.notes
+            ? `<div class="sticky-notes-body">${escapeHtml(task.notes)}</div>`
+            : "";
+
+        return `
+            <div class="task-card sticky-note sticky-p${prio} ${draggable ? "is-draggable" : ""} ${done ? "is-done" : ""}" data-task-id="${task.id}">
+                <div class="sticky-top">
+                    <div class="sticky-top-left">
+                        <span class="drag-handle" title="Drag sticky note to reorder or move to a project" aria-label="Drag sticky note">⋮⋮</span>
+                        <span class="badge badge-p${prio}">P${prio}</span>
+                        <span class="sticky-status-tag ${isBacklog ? "backlog" : "week"}">${isBacklog ? "Backlog" : "This Week"}</span>
+                    </div>
+                    <div class="sticky-top-right">
+                        <button type="button" class="check-btn sticky-check-btn ${done ? "done" : ""}" onclick="handleCheckTap('${task.id}', ${done ? -1 : 1})" title="${done ? "Undo completion" : "Complete note"}">${done ? "✓" : ""}</button>
+                        <button type="button" class="mini-act-btn" onclick="openTaskModal('${task.id}')" title="Open full editor">✏️</button>
+                    </div>
+                </div>
+                <div class="sticky-title" onclick="openTaskModal('${task.id}')">${escapeHtml(task.title)}</div>
+                ${notesHtml}
+                <div class="sticky-footer">
+                    ${est ? `<span class="badge">⏱ ${est}</span>` : ""}
+                    ${task.due_date ? `<span class="badge">📅 ${formatDisplayDate(task.due_date)}</span>` : ""}
+                    ${subs.length > 0 ? `<span class="badge">☑️ ${task.subtasks_done}/${task.subtasks_total}</span>` : ""}
+                </div>
+            </div>
+        `;
+    }
+
+    function renderStickyComposerHtml(colId) {
+        return `
+            <div class="sticky-compose-pad">
+                <input type="text" class="sticky-input-title" placeholder="${colId ? "New sticky note for this project..." : "Jot quick request on a sticky note..."}" onkeydown="handleStickyKeydown(event, '${escapeHtml(colId)}')" />
+                <textarea class="sticky-input-notes" rows="2" placeholder="Details / context while someone explains (Ctrl+Enter to pin)..." onkeydown="handleStickyNotesKeydown(event, '${escapeHtml(colId)}')"></textarea>
+                <div class="sticky-compose-foot">
+                    <select class="sticky-mini-select sticky-input-prio" title="Priority">
+                        <option value="1">P1</option>
+                        <option value="2">P2</option>
+                        <option value="3" selected>P3</option>
+                        <option value="4">P4</option>
+                    </select>
+                    <select class="sticky-mini-select sticky-input-status" title="Queue">
+                        <option value="active" selected>This Week</option>
+                        <option value="backlog">Backlog</option>
+                    </select>
+                    <button type="button" class="sticky-pin-btn" onclick="submitStickyNote(this, '${escapeHtml(colId)}')">📌 Pin</button>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderWorkBoardHtml(allWork, projects, sortWork) {
+        const visibleTasks = showBacklog ? allWork : allWork.filter((t) => t.status === "active");
+        const cols = [
+            { id: "", name: "Unsorted / Desk Inbox", color: "#facc15", isInbox: true },
+            ...projects.map((p) => ({ id: p.id, name: p.name, color: p.color || "#38bdf8", isInbox: false })),
+        ];
+
+        const colHtml = cols.map((col) => {
+            const colTasks = visibleTasks
+                .filter((t) => (t.project_id || "") === col.id)
+                .sort(sortWork);
+            const openMins = colTasks
+                .filter((t) => !t.completed_today)
+                .reduce((acc, t) => acc + Number(t.estimated_minutes || 0), 0);
+            const showCompose = col.isInbox || openBoardComposerCol === col.id;
+
+            return `
+                <div class="whiteboard-col ${col.isInbox ? "wb-inbox-col" : ""}" style="border-top: 3px solid ${escapeHtml(col.color)};">
+                    <div class="wb-col-header">
+                        <div class="wb-col-title-wrap">
+                            <span class="proj-dot" style="background:${escapeHtml(col.color)}"></span>
+                            <span class="wb-col-title" title="${escapeHtml(col.name)}">${escapeHtml(col.name)}</span>
+                        </div>
+                        <div class="wb-col-meta">
+                            <span class="group-count">${colTasks.length}${openMins ? ` · ${formatMinutes(openMins)}` : ""}</span>
+                            ${!col.isInbox ? `<button type="button" class="mini-act-btn" onclick="toggleBoardColComposer('${escapeHtml(col.id)}')" title="Quick sticky note in ${escapeHtml(col.name)}">${showCompose ? "×" : "+ Note"}</button>` : ""}
+                        </div>
+                    </div>
+                    ${showCompose ? renderStickyComposerHtml(col.id) : ""}
+                    <div class="task-list wb-col-list" data-drop-zone="board-col-${escapeHtml(col.id || "none")}" data-board-project="${escapeHtml(col.id)}" data-board-name="${escapeHtml(col.name)}">
+                        ${colTasks.map((t) => renderStickyNoteCard(t)).join("")}
+                        <div class="hint-txt wb-empty-hint">${col.isInbox ? "Scribble above &amp; drag sticky notes onto any project column →" : "Drop sticky notes here"}</div>
+                    </div>
+                </div>
+            `;
+        }).join("");
+
+        return `
+            <div class="whiteboard-grid">
+                ${colHtml}
+                <button type="button" class="wb-add-col-btn" onclick="openProjectModal()">+ Add Project Column</button>
+            </div>
+        `;
+    }
+
+    window.setWorkViewMode = function (mode) {
+        workViewMode = mode === "board" ? "board" : "list";
+        localStorage.setItem("tasks_work_view_mode", workViewMode);
+        renderActiveTab();
+    };
+
+    window.toggleBoardColComposer = function (colId) {
+        openBoardComposerCol = (openBoardComposerCol === colId) ? null : colId;
+        renderActiveTab();
+        if (openBoardComposerCol) {
+            const pad = document.querySelector(`.wb-col-list[data-board-project="${colId}"]`)?.previousElementSibling;
+            const inp = pad && pad.querySelector(".sticky-input-title");
+            if (inp) inp.focus();
+        }
+    };
+
+    window.handleStickyKeydown = function (ev, colId) {
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            window.submitStickyNote(ev.target, colId);
+        }
+    };
+
+    window.handleStickyNotesKeydown = function (ev, colId) {
+        if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+            ev.preventDefault();
+            window.submitStickyNote(ev.target, colId);
+        }
+    };
+
+    window.submitStickyNote = async function (el, colId) {
+        const pad = el && el.closest ? el.closest(".sticky-compose-pad") : null;
+        if (!pad) return;
+        const titleEl = pad.querySelector(".sticky-input-title");
+        const notesEl = pad.querySelector(".sticky-input-notes");
+        const prioEl = pad.querySelector(".sticky-input-prio");
+        const statusEl = pad.querySelector(".sticky-input-status");
+        const title = (titleEl ? titleEl.value : "").trim();
+        if (!title) {
+            if (titleEl) titleEl.focus();
+            showToast("Write a quick note title first");
+            return;
+        }
+        const notes = (notesEl ? notesEl.value : "").trim();
+        const priority = parseInt((prioEl ? prioEl.value : "3") || "3", 10);
+        const status = (statusEl ? statusEl.value : "active") || "active";
+        const project_id = colId ? colId : null;
+
+        try {
+            const res = await apiFetch("/tasks/api/tasks", {
+                method: "POST",
+                body: {
+                    title,
+                    notes,
+                    section: "work",
+                    schedule_type: "one_off",
+                    priority,
+                    status,
+                    project_id,
+                },
+            });
+            appState = res.state;
+            if (colId) openBoardComposerCol = null;
+            renderAll();
+            showToast(project_id ? "Sticky note added to project" : "Sticky note pinned to Inbox");
+            if (!colId) {
+                const inboxInput = document.querySelector(".wb-inbox-col .sticky-input-title");
+                if (inboxInput) inboxInput.focus();
+            }
+        } catch (e) {
+            showToast(e.message);
+        }
+    };
+
     async function loadStatsAndRender() {
         const container = document.getElementById("tab-content");
         container.innerHTML = `<div class="loading-state">Crunching your stats...</div>`;
@@ -711,10 +949,22 @@
         const st = statsCache;
         const maxBar = Math.max(st.goal || 100, ...(st.bars_14d || []).map((b) => b.points || 0), 10);
 
-        const hmCells = (st.heatmap || []).map((c) => {
+        const hmList = st.heatmap || [];
+        const hmCells = hmList.map((c) => {
             const cls = c.level > 0 ? `hm-l${c.level}` : "";
-            return `<div class="hm-cell ${cls}" title="${c.date}: ${c.points} pts (${c.completed_count} tasks)"></div>`;
+            const fut = c.is_future ? "hm-future" : "";
+            const title = c.is_future ? c.date : `${c.date}: ${c.points} pts (${c.completed_count} tasks)`;
+            return `<div class="hm-cell ${cls} ${fut}" title="${title}"></div>`;
         }).join("");
+
+        let lastMonth = "";
+        const monthCols = [];
+        for (let w = 0; w < 12; w++) {
+            const cell = hmList[w * 7];
+            const m = cell ? cell.month : "";
+            monthCols.push(`<span>${m && m !== lastMonth ? escapeHtml(m) : ""}</span>`);
+            if (m) lastMonth = m;
+        }
 
         const barsHtml = (st.bars_14d || []).map((b) => {
             const hPct = Math.max(4, Math.round(((b.points || 0) / maxBar) * 100));
@@ -747,19 +997,34 @@
                     <div class="stat-kpi-val">🏆 ${st.best_streak}d</div>
                 </div>
                 <div class="stat-kpi">
-                    <div class="stat-kpi-label">Last 7 Days</div>
-                    <div class="stat-kpi-val">${st.points_7d} pts</div>
+                    <div class="stat-kpi-label">30d Consistency</div>
+                    <div class="stat-kpi-val">${st.completion_rate_30d ?? 0}% <span style="font-size:0.76rem;color:var(--text-secondary);font-weight:500;">(${st.active_days_30d ?? 0}/30d)</span></div>
                 </div>
                 <div class="stat-kpi">
-                    <div class="stat-kpi-label">Last 30 Days</div>
-                    <div class="stat-kpi-val">${st.points_30d} pts</div>
+                    <div class="stat-kpi-label">Last 7 / 30 Days</div>
+                    <div class="stat-kpi-val">${st.points_7d} <span style="font-size:0.78rem;color:var(--text-secondary);font-weight:500;">/ ${st.points_30d} pts</span></div>
                 </div>
             </div>
 
             <div class="stat-panel">
                 <h3>12-Week Consistency Heatmap</h3>
-                <div class="heatmap-scroll">
-                    <div class="heatmap-grid">${hmCells}</div>
+                <div class="heatmap-wrap">
+                    <div class="heatmap-weekdays">
+                        <span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span><span></span>
+                    </div>
+                    <div class="heatmap-main">
+                        <div class="heatmap-months">${monthCols.join("")}</div>
+                        <div class="heatmap-grid">${hmCells}</div>
+                    </div>
+                </div>
+                <div class="heatmap-legend">
+                    <span>Less</span>
+                    <span class="hm-cell"></span>
+                    <span class="hm-cell hm-l1"></span>
+                    <span class="hm-cell hm-l2"></span>
+                    <span class="hm-cell hm-l3"></span>
+                    <span class="hm-cell hm-l4"></span>
+                    <span>More</span>
                 </div>
             </div>
 
@@ -1512,38 +1777,130 @@
         }
     };
 
-    // Cross-Device Pointer Drag & Drop for Task Prioritization
+    // Cross-Device Pointer Drag & Drop for Task Prioritization & Project/Group Assignment
     let dragState = null;
+    let lastDragEndedAt = 0;
+
+    function activateDrag(state, clientX, clientY) {
+        if (state.activated) return;
+        state.activated = true;
+        const { card, rect, offsetX, offsetY, startZone } = state;
+
+        const ghost = card.cloneNode(true);
+        ghost.classList.add("drag-ghost");
+        ghost.style.width = `${rect.width}px`;
+        ghost.style.left = `${clientX - offsetX}px`;
+        ghost.style.top = `${clientY - offsetY}px`;
+        document.body.appendChild(ghost);
+        state.ghost = ghost;
+
+        card.classList.add("dragging", "dragging-placeholder");
+        document.body.style.userSelect = "none";
+        document.body.classList.add("is-dragging-task");
+        if (startZone.startsWith("work-")) {
+            document.body.classList.add("is-dragging-work");
+        }
+    }
 
     function initDragAndDrop() {
-        document.addEventListener("pointerdown", (e) => {
-            const handle = e.target.closest(".drag-handle");
-            if (!handle) return;
-            const card = handle.closest(".task-card");
-            const originList = card && card.closest(".task-list[data-drop-zone]");
-            if (!card || !originList) return;
+        document.addEventListener("click", (e) => {
+            if (Date.now() - lastDragEndedAt < 250) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
 
-            e.preventDefault();
+        document.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 && e.pointerType === "mouse") return;
+            const handle = e.target.closest(".drag-handle");
+            const card = handle
+                ? handle.closest(".task-card.is-draggable")
+                : e.target.closest(".task-card.is-draggable");
+            if (!card) return;
+
+            if (!handle) {
+                if (e.pointerType === "touch") return;
+                if (e.target.closest("button, a, input, select, textarea, label, .check-btn, .mini-act-btn, .bonus-btn, .subtask-item")) {
+                    return;
+                }
+            }
+
+            const originList = card.closest(".task-list[data-drop-zone]");
+            if (!originList) return;
+
+            if (handle) e.preventDefault();
+
+            const rect = card.getBoundingClientRect();
             const startZone = originList.dataset.dropZone;
             dragState = {
                 card,
                 taskId: card.dataset.taskId,
                 originList,
                 startZone,
+                startX: e.clientX,
+                startY: e.clientY,
+                offsetX: e.clientX - rect.left,
+                offsetY: e.clientY - rect.top,
+                rect,
                 initialOrder: getListSignature(),
+                activated: false,
+                ghost: null,
+                hoverProjectDrop: null,
             };
-            card.classList.add("dragging");
-            document.body.style.userSelect = "none";
+
+            if (handle) {
+                activateDrag(dragState, e.clientX, e.clientY);
+            }
         });
 
         document.addEventListener("pointermove", (e) => {
             if (!dragState) return;
+            const dx = e.clientX - dragState.startX;
+            const dy = e.clientY - dragState.startY;
+            if (!dragState.activated) {
+                if (Math.hypot(dx, dy) < 6) return;
+                activateDrag(dragState, e.clientX, e.clientY);
+            }
             e.preventDefault();
 
-            const elBelow = document.elementFromPoint(e.clientX, e.clientY);
-            const hoverList = elBelow && elBelow.closest(".task-list[data-drop-zone]");
-            document.querySelectorAll(".task-list.drag-over-zone").forEach((l) => l.classList.remove("drag-over-zone"));
+            if (dragState.ghost) {
+                dragState.ghost.style.left = `${e.clientX - dragState.offsetX}px`;
+                dragState.ghost.style.top = `${e.clientY - dragState.offsetY}px`;
+            }
 
+            if (e.clientY < 60) window.scrollBy(0, -10);
+            else if (e.clientY > window.innerHeight - 60) window.scrollBy(0, 10);
+
+            if (dragState.startZone.startsWith("board-col-")) {
+                const wbGrid = document.querySelector(".whiteboard-grid");
+                if (wbGrid) {
+                    const gRect = wbGrid.getBoundingClientRect();
+                    if (e.clientX < gRect.left + 60) wbGrid.scrollLeft -= 14;
+                    else if (e.clientX > gRect.right - 60) wbGrid.scrollLeft += 14;
+                }
+            }
+
+            const elBelow = document.elementFromPoint(e.clientX, e.clientY);
+            document.querySelectorAll(".task-list.drag-over-zone").forEach((l) => l.classList.remove("drag-over-zone"));
+            document.querySelectorAll(".filter-pill.project-drop-active").forEach((p) => p.classList.remove("project-drop-active"));
+
+            const projPill = dragState.startZone.startsWith("work-") && elBelow
+                ? elBelow.closest(".filter-pill[data-project-drop]")
+                : null;
+            if (projPill) {
+                projPill.classList.add("project-drop-active");
+                dragState.hoverProjectDrop = {
+                    id: projPill.dataset.projectDrop || "",
+                    name: projPill.dataset.projectName || "Project",
+                };
+                return;
+            }
+            dragState.hoverProjectDrop = null;
+
+            const hoverCol = elBelow ? elBelow.closest(".whiteboard-col") : null;
+            const hoverList = elBelow
+                ? (elBelow.closest(".task-list[data-drop-zone]") || (hoverCol ? hoverCol.querySelector(".task-list[data-drop-zone]") : null))
+                : null;
             if (hoverList && isCompatibleZone(dragState.startZone, hoverList.dataset.dropZone)) {
                 hoverList.classList.add("drag-over-zone");
                 const afterEl = getDragAfterElement(hoverList, e.clientY, dragState.card);
@@ -1557,46 +1914,99 @@
 
         const finishDrag = async () => {
             if (!dragState) return;
-            const { card, taskId, startZone } = dragState;
+            const state = dragState;
             dragState = null;
-            card.classList.remove("dragging");
+
+            if (!state.activated) return;
+            lastDragEndedAt = Date.now();
+
+            const { card, taskId, startZone, initialOrder, ghost, hoverProjectDrop } = state;
+            if (ghost) ghost.remove();
+            card.classList.remove("dragging", "dragging-placeholder");
             document.body.style.userSelect = "";
+            document.body.classList.remove("is-dragging-task", "is-dragging-work");
             document.querySelectorAll(".task-list.drag-over-zone").forEach((l) => l.classList.remove("drag-over-zone"));
+            document.querySelectorAll(".filter-pill.project-drop-active").forEach((p) => p.classList.remove("project-drop-active"));
+
+            if (hoverProjectDrop) {
+                try {
+                    const res = await apiFetch("/tasks/api/tasks/reorder", {
+                        method: "POST",
+                        body: {
+                            ordered_ids: [],
+                            project_overrides: { [taskId]: hoverProjectDrop.id },
+                        },
+                    });
+                    appState = res.state;
+                    renderAll();
+                    showToast(hoverProjectDrop.id ? `Moved to ${hoverProjectDrop.name}` : "Removed from project");
+                } catch (err) {
+                    showToast(err.message);
+                    renderAll();
+                }
+                return;
+            }
 
             const finalList = card.closest(".task-list[data-drop-zone]");
             const endZone = finalList ? finalList.dataset.dropZone : startZone;
 
-            // Collect ordered IDs from relevant drop zones in DOM order
-            const zonesToCollect = startZone.startsWith("work-")
-                ? ["work-active", "work-backlog"]
-                : [startZone];
+            let zonesToCollect = [startZone];
+            if (startZone.startsWith("work-")) zonesToCollect = ["work-active", "work-backlog"];
+            else if (startZone.startsWith("habits-")) zonesToCollect = ["habits-morning", "habits-anytime", "habits-evening"];
+            else if (startZone.startsWith("board-col-")) {
+                zonesToCollect = endZone !== startZone ? [endZone, startZone] : [startZone];
+            }
 
             const orderedIds = [];
+            const seenOrdered = new Set();
             zonesToCollect.forEach((z) => {
                 const listEl = document.querySelector(`.task-list[data-drop-zone="${z}"]`);
                 if (!listEl) return;
                 listEl.querySelectorAll(".task-card[data-task-id]").forEach((c) => {
-                    orderedIds.push(c.dataset.taskId);
+                    const id = c.dataset.taskId;
+                    if (id && !seenOrdered.has(id)) {
+                        seenOrdered.add(id);
+                        orderedIds.push(id);
+                    }
                 });
             });
 
             if (orderedIds.length === 0) return;
+            if (startZone === endZone && getListSignature() === initialOrder) return;
 
             const statusOverrides = {};
+            const timeOfDayOverrides = {};
+            const projectOverrides = {};
+            let movedBoardName = "";
             if (startZone !== endZone) {
                 if (endZone === "work-active") statusOverrides[taskId] = "active";
                 else if (endZone === "work-backlog") statusOverrides[taskId] = "backlog";
+                else if (endZone.startsWith("habits-")) timeOfDayOverrides[taskId] = endZone.replace("habits-", "");
+                else if (endZone.startsWith("board-col-") && finalList) {
+                    projectOverrides[taskId] = finalList.dataset.boardProject ?? "";
+                    movedBoardName = finalList.dataset.boardName || "Project";
+                }
             }
 
             try {
                 const res = await apiFetch("/tasks/api/tasks/reorder", {
                     method: "POST",
-                    body: { ordered_ids: orderedIds, status_overrides: statusOverrides },
+                    body: {
+                        ordered_ids: orderedIds,
+                        status_overrides: statusOverrides,
+                        time_of_day_overrides: timeOfDayOverrides,
+                        project_overrides: projectOverrides,
+                    },
                 });
                 appState = res.state;
                 renderAll();
                 if (startZone !== endZone) {
-                    showToast(endZone === "work-active" ? "Moved to This Week" : "Moved to Backlog");
+                    if (endZone === "work-active") showToast("Moved to This Week");
+                    else if (endZone === "work-backlog") showToast("Moved to Backlog");
+                    else if (endZone.startsWith("habits-")) showToast(`Moved to ${endZone.replace("habits-", "")}`);
+                    else if (endZone.startsWith("board-col-")) {
+                        showToast(projectOverrides[taskId] ? `Moved to ${movedBoardName}` : "Moved to Unsorted Inbox");
+                    }
                 }
             } catch (err) {
                 showToast(err.message);
@@ -1610,7 +2020,10 @@
 
     function isCompatibleZone(startZone, targetZone) {
         if (startZone === targetZone) return true;
-        return startZone.startsWith("work-") && targetZone.startsWith("work-");
+        if (startZone.startsWith("work-") && targetZone.startsWith("work-")) return true;
+        if (startZone.startsWith("habits-") && targetZone.startsWith("habits-")) return true;
+        if (startZone.startsWith("board-col-") && targetZone.startsWith("board-col-")) return true;
+        return false;
     }
 
     function getDragAfterElement(container, y, draggingCard) {

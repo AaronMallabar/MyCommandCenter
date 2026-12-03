@@ -1,7 +1,7 @@
 {
-  "name": "Aaron's Fitness Dashboard",
-  "short_name": "GarminDash",
-  "description": "Personal Garmin Health, Performance, Nutrition & AI Insights Dashboard",
+  "name": "Aaron's Command Center",
+  "short_name": "Command Center",
+  "description": "Personal Command Center for Fitness, Health, Tasks, Habits & The Daily Dispatch",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b1120",

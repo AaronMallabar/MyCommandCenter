@@ -6,6 +6,8 @@ const NP_STATE = {
     archiveSubtab: "clips",
     clipSearch: "",
     clipSectionFilter: "all",
+    clipTagFilter: "all",
+    readLaterTopics: [],
     selectedDate: "",
     pendingClip: null,
     clipRegistry: {},
@@ -30,6 +32,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     loadEdition(false);
     loadArchive(true);
+    loadReadLaterTopics();
 });
 
 function escapeHtml(str) {
@@ -339,9 +342,15 @@ function renderFrontPage(canvas, ed) {
     // Garmin Athlete's Corner
     const g = ed.garmin_corner || {};
     const act = g.latest_activity;
+    const cornerStamp = ed.athlete_corner_live
+        ? `Live • ${escapeHtml(ed.athlete_corner_refreshed_at || "Now")}`
+        : (ed.is_past_edition ? "Print Snapshot" : "Morning Print Snapshot");
     const garminCornerHtml = `
         <div class="sidebar-box">
-            <span class="kicker-label">⚡ ATHLETE'S CORNER</span>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;">
+                <span class="kicker-label">⚡ ATHLETE'S CORNER</span>
+                <span style="font-family:var(--np-font-mono);font-size:0.68rem;color:var(--np-ink-muted);">${cornerStamp}</span>
+            </div>
             ${g.readiness_score ? `
                 <div class="garmin-corner-score">
                     <span class="garmin-score-num">${escapeHtml(g.readiness_score)}</span>
@@ -389,13 +398,23 @@ function renderFrontPage(canvas, ed) {
     }
 
     const otdItems = (wiki.on_this_day || [])
-        .slice(0, 3)
+        .slice(0, 5)
         .map((ev) => `
             <li class="otd-item">
                 <span class="otd-year">${escapeHtml(ev.year)}</span>
                 <span>${escapeHtml(ev.text)}</span>
                 ${ev.url ? `<a href="${escapeHtml(ev.url)}" target="_blank" rel="noopener noreferrer" style="color: var(--np-accent); margin-left: 0.3rem; text-decoration: none;">↗</a>` : ""}
             </li>
+        `)
+        .join("");
+
+    const rightTrending = (wiki.most_read || [])
+        .slice(0, 2)
+        .map((m) => `
+            <div class="wire-mini-item">
+                <div class="wire-mini-sec">${m.views ? `${Number(m.views).toLocaleString()} views` : "Trending"}</div>
+                <a href="${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer" class="wire-mini-link">${escapeHtml(m.title)} ↗</a>
+            </div>
         `)
         .join("");
 
@@ -458,6 +477,12 @@ function renderFrontPage(canvas, ed) {
                 <div class="sidebar-box">
                     <span class="kicker-label">⏳ ON THIS DAY IN HISTORY</span>
                     <ul class="otd-list">${otdItems}</ul>
+                </div>` : ""}
+
+                ${rightTrending ? `
+                <div class="sidebar-box">
+                    <span class="kicker-label">🔥 TRENDING ENCYCLOPEDIA</span>
+                    ${rightTrending}
                 </div>` : ""}
             </div>
         </div>
@@ -650,12 +675,58 @@ function renderCuriosityPage(canvas, ed) {
         `)
         .join("");
 
+    const dives = ed.deep_dives || [];
+    const quickPick = dives.length > 0 ? dives[dives.length - 1] : null;
+    const queuedTopics = NP_STATE.readLaterTopics || [];
+
+    const quickReadHtml = `
+        <div class="quick-read-banner">
+            <div>
+                <span class="kicker-label kicker-gold" style="margin-bottom:0.2rem;">⚡ 2-MINUTE SCROLL REPLACEMENT</span>
+                <div style="font-weight:700;font-size:1.02rem;color:var(--np-ink-primary);">
+                    ${quickPick ? escapeHtml(quickPick.title) : (tfa ? escapeHtml(tfa.title) : "Instant Curiosity Deep Dive")}
+                </div>
+                <div style="font-size:0.84rem;color:var(--np-ink-muted);">
+                    ${quickPick ? escapeHtml(quickPick.subtitle || "Short structured explainer ready now") : "Tap to generate a crisp 2-minute explainer instead of doomscrolling."}
+                </div>
+            </div>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                <button type="button" class="suite-btn suite-btn-accent" onclick="generateDeepDive('')">🎲 Surprise 2-Min Read</button>
+            </div>
+        </div>
+    `;
+
+    const readLaterHtml = `
+        <div class="read-later-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;">
+                <span class="kicker-label" style="margin:0;">📌 READ-LATER TOPIC QUEUE</span>
+                <div style="display:flex;gap:0.45rem;flex:1;max-width:420px;">
+                    <input type="text" id="read-later-input" class="np-input" style="padding:0.35rem 0.65rem;font-size:0.82rem;" placeholder="Queue a topic for your next break..." onkeydown="if(event.key==='Enter') addReadLaterTopic()">
+                    <button type="button" class="suite-btn" onclick="addReadLaterTopic()">+ Queue</button>
+                </div>
+            </div>
+            <div class="read-later-chips">
+                ${queuedTopics.length > 0
+                    ? queuedTopics.map((tp) => `
+                        <span class="read-later-chip">
+                            <button type="button" onclick="launchQueuedDeepDive('${escapeHtml(tp)}')" title="Generate Deep Dive now">🔭 ${escapeHtml(tp)}</button>
+                            <button type="button" onclick="removeReadLaterTopic('${escapeHtml(tp)}')" title="Remove" style="opacity:0.65;">✕</button>
+                        </span>
+                    `).join("")
+                    : `<span style="font-size:0.78rem;color:var(--np-ink-muted);">No queued topics yet — jot down anything you're curious about!</span>`}
+            </div>
+        </div>
+    `;
+
     canvas.innerHTML = `
         <div class="section-page-header">
             <span class="kicker-label kicker-gold">SUNDAY SUPPLEMENT &amp; INTELLECTUAL DISCOVERY</span>
             <h2 class="section-page-title">💡 Curiosity &amp; Things Worth Learning</h2>
             <p class="section-page-highlight">Deep-dive explainers, serendipitous encyclopedia rabbit holes, and ideas beyond the daily news cycle.</p>
         </div>
+
+        ${quickReadHtml}
+        ${readLaterHtml}
 
         <div class="rabbit-hole-bar">
             <input type="text" id="rabbit-hole-input" class="rabbit-hole-input" placeholder="What do you want to learn about today? (e.g. How jet engines work, The Bronze Age Collapse, or leave blank to be surprised)" onkeydown="if(event.key==='Enter') generateDeepDive()">
@@ -686,10 +757,10 @@ function renderCuriosityPage(canvas, ed) {
     `;
 }
 
-async function generateDeepDive() {
+async function generateDeepDive(explicitTopic = null) {
     const input = document.getElementById("rabbit-hole-input");
     const btn = document.getElementById("generate-dive-btn");
-    const topic = input ? input.value.trim() : "";
+    const topic = explicitTopic !== null ? String(explicitTopic).trim() : (input ? input.value.trim() : "");
 
     if (btn) {
         btn.disabled = true;
@@ -722,6 +793,71 @@ async function generateDeepDive() {
             btn.textContent = "🔭 Generate Deep Dive";
         }
     }
+}
+
+async function loadReadLaterTopics() {
+    try {
+        const resp = await fetch("/newspaper/api/read_later");
+        if (!resp.ok) return;
+        const data = await resp.json();
+        NP_STATE.readLaterTopics = data.topics || [];
+        if (NP_STATE.currentSection === "curiosity") renderCurrentSection();
+    } catch (_) {}
+}
+
+async function addReadLaterTopic() {
+    const inp = document.getElementById("read-later-input");
+    const topic = inp ? inp.value.trim() : "";
+    if (!topic) return;
+    try {
+        const resp = await fetch("/newspaper/api/read_later", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ topic }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data.topics) {
+            NP_STATE.readLaterTopics = data.topics;
+            if (inp) inp.value = "";
+            renderCurrentSection();
+            showToast(`Queued "${topic}" for later`);
+        }
+    } catch (err) {
+        showToast(`Error: ${err.message}`);
+    }
+}
+
+async function removeReadLaterTopic(topic) {
+    try {
+        const resp = await fetch("/newspaper/api/read_later", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ topic }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data.topics) {
+            NP_STATE.readLaterTopics = data.topics;
+            renderCurrentSection();
+        }
+    } catch (_) {}
+}
+
+async function launchQueuedDeepDive(topic) {
+    await generateDeepDive(topic);
+    await removeReadLaterTopic(topic);
+}
+
+function toggleClipQuickTag(tag) {
+    const inp = document.getElementById("clip-tags-input");
+    if (!inp) return;
+    const parts = inp.value.split(",").map((x) => x.trim()).filter(Boolean);
+    const idx = parts.findIndex((p) => p.toLowerCase() === tag.toLowerCase());
+    if (idx >= 0) {
+        parts.splice(idx, 1);
+    } else {
+        parts.push(tag);
+    }
+    inp.value = parts.join(", ");
 }
 
 async function shuffleWikipedia() {
@@ -916,8 +1052,16 @@ function renderArchiveView(canvas) {
     const clips = NP_STATE.archive.clips || [];
     const editions = NP_STATE.archive.editions || [];
 
+    const allTags = Array.from(
+        new Set(clips.flatMap((c) => (c.tags || []).map((t) => String(t).trim()).filter(Boolean)))
+    ).sort();
+
     const filteredClips = clips.filter((c) => {
         if (NP_STATE.clipSectionFilter !== "all" && c.section !== NP_STATE.clipSectionFilter) return false;
+        if (NP_STATE.clipTagFilter !== "all") {
+            const tagsLower = (c.tags || []).map((t) => String(t).toLowerCase());
+            if (!tagsLower.includes(NP_STATE.clipTagFilter.toLowerCase())) return false;
+        }
         if (NP_STATE.clipSearch) {
             const q = NP_STATE.clipSearch.toLowerCase();
             const hay = `${c.title} ${c.summary} ${c.notes} ${(c.tags || []).join(" ")} ${c.source}`.toLowerCase();
@@ -1013,6 +1157,14 @@ function renderArchiveView(canvas) {
                     <option value="comics" ${NP_STATE.clipSectionFilter === "comics" ? "selected" : ""}>Comics</option>
                 </select>
             </div>
+            ${allTags.length > 0 ? `
+                <div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:1rem;">
+                    <button type="button" class="tag-filter-btn ${NP_STATE.clipTagFilter === "all" ? "active" : ""}" onclick="NP_STATE.clipTagFilter='all'; renderCurrentSection();">All Tags</button>
+                    ${allTags.map((tg) => `
+                        <button type="button" class="tag-filter-btn ${NP_STATE.clipTagFilter === tg ? "active" : ""}" onclick="NP_STATE.clipTagFilter='${escapeHtml(tg)}'; renderCurrentSection();">#${escapeHtml(tg)}</button>
+                    `).join("")}
+                </div>
+            ` : ""}
             ${clipsHtml || `<div class="sidebar-box">No clippings match yet. Click <strong>✂️ Clip</strong> on any article, deep dive, or comic to save it here!</div>`}
         ` : `
             ${editionsHtml || `<div class="sidebar-box">No past editions cached yet.</div>`}

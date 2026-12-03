@@ -70,12 +70,24 @@ def get_edition():
             if engine._comics_need_embed(edition.get("comics")):
                 engine.trigger_background_comics_heal(date_param, edition)
             edition["is_past_edition"] = True
+            edition["athlete_corner_live"] = False
             return jsonify(edition)
+
+        def _attach_live_garmin(ed_obj):
+            try:
+                live_snap = engine._load_latest_garmin_snapshot()
+                if isinstance(live_snap, dict) and (live_snap.get("readiness_score") or live_snap.get("latest_activity")):
+                    ed_obj["garmin_corner"] = live_snap
+                    ed_obj["athlete_corner_live"] = True
+                    ed_obj["athlete_corner_refreshed_at"] = datetime.now(storage.EST).strftime("%I:%M %p").lstrip("0")
+            except Exception as ge:
+                logger.debug(f"Live Athlete Corner refresh skipped: {ge}")
+            return ed_obj
 
         if wait:
             edition = engine.build_daily_edition(force_refresh=refresh)
             edition["is_past_edition"] = False
-            return jsonify(edition)
+            return jsonify(_attach_live_garmin(edition))
 
         if refresh:
             engine.trigger_background_edition_build(force_refresh=True)
@@ -97,7 +109,7 @@ def get_edition():
             if engine._comics_need_embed(cached.get("comics")):
                 engine.trigger_background_comics_heal(today_str, cached)
             cached["is_past_edition"] = False
-            return jsonify(cached)
+            return jsonify(_attach_live_garmin(cached))
 
         engine.trigger_background_edition_build(force_refresh=False)
         return jsonify({
@@ -229,6 +241,23 @@ def shuffle_wikipedia():
     except Exception as e:
         logger.error(f"Error shuffling Wikipedia articles: {e}")
         return jsonify({"error": str(e)}), 500
+
+
+@newspaper_bp.route("/api/read_later", methods=["GET", "POST", "DELETE"])
+@newspaper_login_required
+def read_later_topics_route():
+    if request.method == "GET":
+        settings = storage.load_editorial_settings()
+        return jsonify({"topics": settings.get("read_later_topics", [])})
+    data = request.get_json(silent=True) or {}
+    topic = (data.get("topic") or "").strip()
+    if request.method == "POST":
+        if not topic:
+            return jsonify({"error": "Topic is required"}), 400
+        topics = storage.add_read_later_topic(topic)
+        return jsonify({"success": True, "topics": topics})
+    topics = storage.remove_read_later_topic(topic)
+    return jsonify({"success": True, "topics": topics})
 
 
 @newspaper_bp.route("/api/settings", methods=["GET", "POST"])

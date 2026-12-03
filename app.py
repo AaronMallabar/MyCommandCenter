@@ -1740,16 +1740,31 @@ def update_companion_settings_api():
 _LIVE_MODELS_CACHE = {'timestamp': 0, 'models': None}
 
 BASE_AVAILABLE_MODELS = [
-    {'id': 'gemini-4-hydrogen', 'name': 'Gemini 4 Hydrogen (Recommended)', 'description': 'Newest Gemini 4 high-efficiency model (free-tier supported) with auto-fallback'},
-    {'id': 'gemini-3.6-flash', 'name': 'Gemini 3.6 Flash', 'description': 'Fast Gemini 3.6 intelligence (free-tier supported) with auto-fallback'},
-    {'id': 'gemini-3.5-flash', 'name': 'Gemini 3.5 Flash', 'description': 'Next-gen fast intelligence and analysis with auto-fallback to 2.5 Flash'},
-    {'id': 'gemini-3-flash-preview', 'name': 'Gemini 3 Flash Preview', 'description': 'Gemini 3 Flash preview endpoint with auto-fallback'},
-    {'id': 'gemini-2.5-flash', 'name': 'Gemini 2.5 Flash', 'description': 'Reliable balanced performance and high daily free quota'},
-    {'id': 'gemini-2.5-flash-lite', 'name': 'Gemini 2.5 Flash Lite', 'description': 'Lowest cost & lightweight summaries (highest free-tier quota)'},
-    {'id': 'gemini-3.7-flash', 'name': 'Gemini 3.7 Flash', 'description': 'Advanced reasoning (limited daily quota on free tier)'},
-    {'id': 'gemini-2.5-pro', 'name': 'Gemini 2.5 Pro', 'description': 'Deep reasoning for comprehensive training plans'},
-    {'id': 'gemma-3-27b-it', 'name': 'Gemma 3 27B', 'description': 'High quota, great open-model performance'},
+    {'id': 'gemini-4-hydrogen', 'name': 'Gemini 4 Hydrogen (Recommended)', 'group': 'Recommended / Daily Drivers', 'description': 'Newest Gemini 4 high-efficiency model (free-tier supported) with auto-fallback'},
+    {'id': 'gemini-3.6-flash', 'name': 'Gemini 3.6 Flash', 'group': 'Recommended / Daily Drivers', 'description': 'Fast Gemini 3.6 intelligence (free-tier supported) with auto-fallback'},
+    {'id': 'gemini-3.5-flash', 'name': 'Gemini 3.5 Flash', 'group': 'Recommended / Daily Drivers', 'description': 'Next-gen fast intelligence and analysis with auto-fallback to 2.5 Flash'},
+    {'id': 'gemini-3-flash-preview', 'name': 'Gemini 3 Flash Preview', 'group': 'Recommended / Daily Drivers', 'description': 'Gemini 3 Flash preview endpoint with auto-fallback'},
+    {'id': 'gemini-2.5-flash', 'name': 'Gemini 2.5 Flash', 'group': 'Recommended / Daily Drivers', 'description': 'Reliable balanced performance and high daily free quota'},
+    {'id': 'gemini-2.5-flash-lite', 'name': 'Gemini 2.5 Flash Lite', 'group': 'Recommended / Daily Drivers', 'description': 'Lowest cost & lightweight summaries (highest free-tier quota)'},
+    {'id': 'gemini-3.7-flash', 'name': 'Gemini 3.7 Flash', 'group': 'Reasoning & Pro', 'description': 'Advanced reasoning (limited daily quota on free tier)'},
+    {'id': 'gemini-2.5-pro', 'name': 'Gemini 2.5 Pro', 'group': 'Reasoning & Pro', 'description': 'Deep reasoning for comprehensive training plans'},
+    {'id': 'gemma-3-27b-it', 'name': 'Gemma 3 27B', 'group': 'Reasoning & Pro', 'description': 'High quota, great open-model performance'},
 ]
+
+
+def _normalize_model_label(label):
+    cleaned = re.sub(r'\s*\((recommended|live api|preview|latest)\)\s*', ' ', str(label or ''), flags=re.IGNORECASE)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip().lower()
+    return cleaned
+
+
+def _classify_live_model_group(model_id, display_name):
+    text = f"{model_id} {display_name}".lower()
+    if any(tok in text for tok in ('pro', 'think', 'reason', '27b', '3.7')):
+        return 'Reasoning & Pro'
+    if 'flash' in text and 'image' not in text and 'live' not in text and 'banana' not in text:
+        return 'Recommended / Daily Drivers'
+    return 'Live / Specialized'
 
 
 def _discover_live_gemini_models(base_models):
@@ -1764,7 +1779,8 @@ def _discover_live_gemini_models(base_models):
         return [dict(item) for item in cached]
 
     merged = [dict(item) for item in base_models]
-    seen_ids = {item['id'] for item in merged}
+    seen_ids = {item['id'].lower() for item in merged}
+    seen_names = {_normalize_model_label(item.get('name')) for item in merged}
 
     try:
         client = genai.Client(api_key=api_key)
@@ -1776,7 +1792,7 @@ def _discover_live_gemini_models(base_models):
             raw_name = getattr(m, 'name', '') or ''
             model_id = raw_name.split('/')[-1].strip()
             lower_id = model_id.lower()
-            if not model_id or model_id in seen_ids:
+            if not model_id or lower_id in seen_ids:
                 continue
             if not (lower_id.startswith('gemini-') or lower_id.startswith('gemma-')):
                 continue
@@ -1786,15 +1802,20 @@ def _discover_live_gemini_models(base_models):
             if actions and 'generateContent' not in actions:
                 continue
             display_name = (getattr(m, 'display_name', '') or model_id).strip()
+            norm_name = _normalize_model_label(display_name)
+            if not norm_name or norm_name in seen_names:
+                continue
             desc = (getattr(m, 'description', '') or 'Live model discovered from your Gemini API key').strip()
             if len(desc) > 120:
                 desc = desc[:117] + '...'
             merged.append({
                 'id': model_id,
                 'name': f"{display_name} (Live API)" if display_name != model_id else model_id,
+                'group': _classify_live_model_group(model_id, display_name),
                 'description': desc,
             })
-            seen_ids.add(model_id)
+            seen_ids.add(lower_id)
+            seen_names.add(norm_name)
     except Exception as e:
         logger.debug(f"Live Gemini model discovery skipped/failed: {e}")
 
@@ -6639,6 +6660,19 @@ def get_nutrition_streak_api():
         'streak_in_danger': not (progress['breakfast'] and progress['lunch'] and progress['dinner'])
     })
 
+def _canonical_food_chip_key(name):
+    """Normalize near-duplicate food chip names (e.g., black coffee variants) into one key."""
+    s = str(name or '').strip().lower()
+    if not s:
+        return ''
+    s = re.sub(r'\([^)]*\)', ' ', s)
+    s = re.sub(r'^\d+(?:\.\d+)?\s*(?:fl\s*oz|oz|ml|g|cup|cups)\b\s*', '', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+    if re.fullmatch(r'(?:morning\s+)?(?:black\s+|plain\s+)?coffee(?:\s+black)?', s):
+        return 'coffee:black'
+    return s
+
+
 @app.route('/api/nutrition/proactive_suggestions')
 @login_required
 def get_proactive_suggestions():
@@ -6648,11 +6682,19 @@ def get_proactive_suggestions():
     
     streak, progress = calculate_nutrition_streak(logs)
     
-    # 1. Frequent Items (Top 8)
-    all_names = [l.get('name') for l in logs if l.get('name')]
-    from collections import Counter
-    counts = Counter(all_names)
-    frequent = [name for name, count in counts.most_common(8)]
+    # 1. Frequent Items (Top 8, deduplicating near-duplicate names/variants)
+    from collections import Counter, defaultdict
+    raw_counts = Counter(l.get('name').strip() for l in logs if l.get('name') and l.get('name').strip())
+    grouped = defaultdict(Counter)
+    for raw_name, cnt in raw_counts.items():
+        key = _canonical_food_chip_key(raw_name) or raw_name.lower()
+        grouped[key][raw_name] += cnt
+    ranked_groups = sorted(
+        grouped.values(),
+        key=lambda c: sum(c.values()),
+        reverse=True,
+    )
+    frequent = [bucket.most_common(1)[0][0] for bucket in ranked_groups[:8]]
     
     # 2. Yesterday's Meals
     yesterday_str = (get_today() - timedelta(days=1)).isoformat()

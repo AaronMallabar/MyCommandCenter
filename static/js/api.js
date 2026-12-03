@@ -102,6 +102,60 @@ window.pollSyncStatus = function () {
     }, 2500);
 };
 
+const DASH_CACHE_KEY = 'garmin_dash_bootstrap_v1';
+
+function _saveDashboardSnapshot(boot) {
+    if (!boot || !boot.stats) return;
+    try {
+        localStorage.setItem(DASH_CACHE_KEY, JSON.stringify({
+            stats: boot.stats,
+            today_1d: boot.today_1d || {},
+            history: boot.history || {},
+            goals_config: boot.goals_config || null,
+            ytd: boot.ytd || null,
+            last_sync: boot.last_sync || null,
+            saved_at: Date.now()
+        }));
+    } catch (e) {
+        try {
+            localStorage.setItem(DASH_CACHE_KEY, JSON.stringify({
+                stats: boot.stats,
+                goals_config: boot.goals_config || null,
+                last_sync: boot.last_sync || null,
+                saved_at: Date.now()
+            }));
+        } catch (err) {
+            // ignore quota errors
+        }
+    }
+}
+
+window.hydrateDashboardFromCache = function () {
+    try {
+        const raw = localStorage.getItem(DASH_CACHE_KEY);
+        if (!raw) return false;
+        const cached = JSON.parse(raw);
+        if (!cached || !cached.stats) return false;
+
+        if (window.updateDashboard) {
+            window.updateDashboard(cached.stats, cached.today_1d || {}, cached.history || {});
+        }
+        if (cached.goals_config && window.updateGoalsConfig) {
+            window.updateGoalsConfig(cached.goals_config);
+        }
+        if (cached.ytd && window.renderYTDChart) {
+            window.renderYTDChart('ytdCyclingChart', cached.ytd.labels, cached.ytd.cycling);
+            window.renderYTDChart('ytdRunningChart', cached.ytd.labels, cached.ytd.running);
+        }
+        if (window.updateLastSyncDisplay) {
+            window.updateLastSyncDisplay(cached.last_sync, true, false);
+        }
+        return true;
+    } catch (e) {
+        return false;
+    }
+};
+
 /**
  * Silently refresh dashboard metrics and visuals after background sync completes
  */
@@ -111,6 +165,7 @@ window.refreshDashboardDataSilently = async function () {
         if (!bootRes.ok) return;
         const boot = await bootRes.json();
         if (boot.error) return;
+        _saveDashboardSnapshot(boot);
 
         // 1. Update stats & cards
         if (boot.stats && window.updateDashboard) {
@@ -218,6 +273,10 @@ window.manualTriggerSync = async function () {
 };
 
 window.fetchDashboardData = async function () {
+    // Hydrate immediately from last cached snapshot to eliminate "-- / Syncing..." flash
+    if (window.hydrateDashboardFromCache) {
+        window.hydrateDashboardFromCache();
+    }
     try {
         let isOffline = false;
         let bootstrapSuccess = false;
@@ -230,6 +289,7 @@ window.fetchDashboardData = async function () {
                 if (!boot.error) {
                     bootstrapSuccess = true;
                     isOffline = (boot.stats || {}).offline_mode;
+                    _saveDashboardSnapshot(boot);
 
                     // Hydrate dashboard cards & stats
                     if (boot.stats && window.updateDashboard) {

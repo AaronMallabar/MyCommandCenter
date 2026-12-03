@@ -10,12 +10,12 @@
     <meta name="theme-color" content="#0b1120">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="GarminDash">
+    <meta name="apple-mobile-web-app-title" content="Command Center">
     <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='logo.png') }}">
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='logo.png') }}">
 
-    <title>Aaron's Fitness Dashboard</title>
+    <title>Fitness &amp; Health — Aaron's Command Center</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
 
@@ -34,7 +34,7 @@
 
     <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ app_version }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ app_version }}_20261203">
 
     <!-- Leaflet for Maps -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -50,7 +50,7 @@
 
     <!-- Modularized Logic -->
     <script src="{{ url_for('static', filename='js/utils.js') }}?v={{ app_version }}"></script>
-    <script src="{{ url_for('static', filename='js/api.js') }}?v={{ app_version }}"></script>
+    <script src="{{ url_for('static', filename='js/api.js') }}?v={{ app_version }}_20261203"></script>
     <script src="{{ url_for('static', filename='js/charts.js') }}?v={{ app_version }}"></script>
     <script src="{{ url_for('static', filename='js/ui.js') }}?v={{ app_version }}"></script>
     <script src="{{ url_for('static', filename='js/map.js') }}?v={{ app_version }}"></script>
@@ -646,7 +646,7 @@
 
         <header>
 
-            <h1>Aaron's Fitness Dashboard</h1>
+            <h1>Fitness &amp; Health</h1>
 
             <div style="display: flex; align-items: center; gap: 1rem;">
                 <div id="last-sync" class="last-sync" onclick="window.manualTriggerSync ? window.manualTriggerSync() : null" title="Click to sync now with Garmin Connect">Syncing...</div>

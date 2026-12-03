@@ -4,13 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#0b1120">
-    <title>{{ masthead_title }} — Personal Broadsheet</title>
+    <title>{{ masthead_title }} — Aaron's Command Center</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:ital,wght@0,600;0,700;0,800;0,900;1,400;1,700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap" rel="stylesheet">
 
-    <link rel="stylesheet" href="{{ url_for('newspaper.static', filename='css/newspaper.css') }}">
+    <link rel="stylesheet" href="{{ url_for('newspaper.static', filename='css/newspaper.css') }}?v=20261203">
 </head>
 <body>
     <!-- Top-Level Suite Navigation Bar -->
@@ -142,6 +142,15 @@
 
                 <label class="np-field-label" for="clip-tags-input">Tags (comma-separated)</label>
                 <input type="text" id="clip-tags-input" class="np-input" placeholder="e.g. history, cycling, mental-model, read-later">
+                <div class="quick-tag-row" id="clip-quick-tags">
+                    <button type="button" class="quick-tag-btn" onclick="toggleClipQuickTag('Engineering')">+ Engineering</button>
+                    <button type="button" class="quick-tag-btn" onclick="toggleClipQuickTag('Cycling')">+ Cycling</button>
+                    <button type="button" class="quick-tag-btn" onclick="toggleClipQuickTag('Science')">+ Science</button>
+                    <button type="button" class="quick-tag-btn" onclick="toggleClipQuickTag('History')">+ History</button>
+                    <button type="button" class="quick-tag-btn" onclick="toggleClipQuickTag('Health')">+ Health</button>
+                    <button type="button" class="quick-tag-btn" onclick="toggleClipQuickTag('Tech')">+ Tech</button>
+                    <button type="button" class="quick-tag-btn" onclick="toggleClipQuickTag('Finance')">+ Finance</button>
+                </div>
             </div>
             <div class="np-modal-footer">
                 <button type="button" class="suite-btn" onclick="closeModal('clipModal')">Cancel</button>
@@ -251,7 +260,7 @@
     <!-- Toast Notification -->
     <div id="np-toast" class="np-toast" style="display: none;"></div>
 
-    <script src="{{ url_for('newspaper.static', filename='js/newspaper.js') }}?v=20261115"></script>
+    <script src="{{ url_for('newspaper.static', filename='js/newspaper.js') }}?v=20261203"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/companion.css') }}?v=2">
     <script src="{{ url_for('static', filename='js/companion.js') }}?v=2"></script>
 </body>

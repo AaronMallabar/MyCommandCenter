@@ -71,9 +71,18 @@ def api_create_task():
 def api_reorder_tasks():
     payload = request.get_json(silent=True) or {}
     ordered_ids = payload.get("ordered_ids")
+    if ordered_ids is None:
+        ordered_ids = []
     status_overrides = payload.get("status_overrides") or {}
+    project_overrides = payload.get("project_overrides") or {}
+    time_of_day_overrides = payload.get("time_of_day_overrides") or {}
     try:
-        updated = engine.reorder_tasks(ordered_ids, status_overrides=status_overrides)
+        updated = engine.reorder_tasks(
+            ordered_ids,
+            status_overrides=status_overrides,
+            project_overrides=project_overrides,
+            time_of_day_overrides=time_of_day_overrides,
+        )
         return jsonify({"updated": updated, "state": engine.get_full_state()})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
