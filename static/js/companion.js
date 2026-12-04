@@ -452,7 +452,6 @@
 
         const particle = MOOD_PARTICLES[mood] || "";
 
-        const root = ensureRoot();
         root.innerHTML = `
             ${popoverHtml}
             ${bubbleHtml}
