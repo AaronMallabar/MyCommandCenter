@@ -1737,6 +1737,23 @@ def update_companion_settings_api():
         logger.error(f"Error updating companion settings: {e}")
         return jsonify({'error': str(e)}), 500
 
+
+@app.route('/api/companion/chat', methods=['POST'])
+@login_required
+def chat_companion_api():
+    """Interactive AI chat with the Suite Companion using full live suite context."""
+    try:
+        import companion
+        payload = request.get_json(silent=True) or {}
+        message = payload.get('message', '')
+        history = payload.get('history') or []
+        return jsonify(companion.chat_with_companion(message, history=history))
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        logger.error(f"Error chatting with companion: {e}")
+        return jsonify({'error': str(e)}), 500
+
 _LIVE_MODELS_CACHE = {'timestamp': 0, 'models': None}
 
 BASE_AVAILABLE_MODELS = [

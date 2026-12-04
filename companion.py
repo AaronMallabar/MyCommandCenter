@@ -19,6 +19,7 @@ except Exception:
 SETTINGS_FILE = os.path.join("garmin_cache", "companion_settings.json")
 AI_CACHE_FILE = os.path.join("garmin_cache", "companion_ai_cache.json")
 FOOD_LOGS_FILE = "food_logs.json"
+GARMIN_CACHE_DIR = "garmin_cache"
 
 VALID_ANIMALS = ("penguin", "fox", "cat", "shiba", "frog")
 VALID_PERSONALITIES = ("cheerleader", "sarcastic", "zen")
@@ -43,7 +44,7 @@ DEFAULT_COMPANION_SETTINGS = {
     "animal": "penguin",
     "name": "Pip",
     "personality": "cheerleader",
-    "calorie_target": 2200,
+    "deficit_target": 500,
     "minimized": False,
     "nudges_enabled": True,
 }
@@ -99,9 +100,9 @@ def save_companion_settings(updates):
                 clean_name = str(updates["name"]).strip()[:24]
                 if clean_name:
                     current["name"] = clean_name
-            if "calorie_target" in updates:
+            if "deficit_target" in updates:
                 try:
-                    current["calorie_target"] = max(800, min(6000, int(updates["calorie_target"])))
+                    current["deficit_target"] = max(0, min(1500, int(updates["deficit_target"])))
                 except (TypeError, ValueError):
                     pass
             if "minimized" in updates:
@@ -113,52 +114,52 @@ def save_companion_settings(updates):
         return current
 
 
-def _load_today_nutrition(today_str, calorie_target):
-    """Read food_logs.json for today's calories, protein, and meal count."""
-    calories_in = 0.0
-    protein_g = 0.0
-    meals_count = 0
+def _read_garmin_month_day(metric, date_obj):
+    """Read a single day's cached Garmin metric from garmin_cache/<metric>/<YYYY-MM>.json."""
+    if not GARMIN_CACHE_DIR:
+        return {}
+    fpath = os.path.join(GARMIN_CACHE_DIR, metric, f"{date_obj.strftime('%Y-%m')}.json")
+    if not os.path.exists(fpath):
+        return {}
     try:
-        if os.path.exists(FOOD_LOGS_FILE):
-            with open(FOOD_LOGS_FILE, "r", encoding="utf-8") as f:
-                logs = json.load(f)
-            if isinstance(logs, list):
-                for entry in logs:
-                    if isinstance(entry, dict) and entry.get("date") == today_str:
-                        meals_count += 1
-                        calories_in += float(entry.get("calories") or 0)
-                        protein_g += float(entry.get("protein") or 0)
-    except Exception as e:
-        logger.debug(f"Companion nutrition read skipped: {e}")
-
-    calories_in = round(calories_in)
-    protein_g = round(protein_g)
-    hour = datetime.now(EST).hour
-
-    if calories_in > calorie_target * 1.15:
-        hunger_state = "overeaten"
-    elif (
-        (hour >= 10 and calories_in == 0)
-        or (hour >= 13 and calories_in < calorie_target * 0.30)
-        or (hour >= 18 and calories_in < calorie_target * 0.55)
-    ):
-        hunger_state = "hungry"
-    else:
-        hunger_state = "satisfied"
-
-    fullness_pct = min(100, round((calories_in / max(1, calorie_target)) * 100)) if calories_in > 0 else 0
-    return {
-        "calories_in": calories_in,
-        "calorie_target": calorie_target,
-        "protein_g": protein_g,
-        "meals_count": meals_count,
-        "hunger_state": hunger_state,
-        "fullness_pct": fullness_pct,
-    }
+        with open(fpath, "r", encoding="utf-8") as f:
+            month_data = json.load(f)
+        if isinstance(month_data, dict):
+            rec = month_data.get(date_obj.isoformat())
+            return rec if isinstance(rec, dict) else {}
+    except Exception:
+        pass
+    return {}
 
 
-def _load_fitness_state(today_str):
-    """Load cached Garmin readiness & latest activity without network calls."""
+def _read_latest_weight_lbs(date_obj):
+    """Read most recent weight in lbs from garmin_cache/weight/<YYYY-MM>.json."""
+    if not GARMIN_CACHE_DIR:
+        return None
+    for month_shift in (0, 1):
+        d = date_obj if month_shift == 0 else (date_obj.replace(day=1) - timedelta(days=1))
+        fpath = os.path.join(GARMIN_CACHE_DIR, "weight", f"{d.strftime('%Y-%m')}.json")
+        if not os.path.exists(fpath):
+            continue
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                month_data = json.load(f)
+            if isinstance(month_data, dict):
+                for dk in sorted(month_data.keys(), reverse=True):
+                    rec = month_data.get(dk)
+                    if isinstance(rec, dict) and rec.get("weight"):
+                        grams = float(rec["weight"])
+                        if grams > 0:
+                            return round((grams / 1000.0) * 2.20462, 1)
+        except Exception:
+            continue
+    return None
+
+
+def _load_fitness_state(today_str, now=None):
+    """Load cached Garmin readiness, burn, steps, hydration, sleep, HRV & latest activity without network calls."""
+    now = now or datetime.now(EST)
+    today_date = now.date()
     readiness_score = None
     readiness_category = ""
     worked_out_today = False
@@ -184,7 +185,51 @@ def _load_fitness_state(today_str):
     except Exception as e:
         logger.debug(f"Companion Garmin snapshot skipped: {e}")
 
-    hour = datetime.now(EST).hour
+    stats_rec = _read_garmin_month_day("stats", today_date)
+    steps_rec = _read_garmin_month_day("steps", today_date)
+    hyd_rec = _read_garmin_month_day("hydration", today_date)
+    sleep_rec = _read_garmin_month_day("sleep", today_date)
+    hrv_rec = _read_garmin_month_day("hrv", today_date)
+    im_rec = _read_garmin_month_day("intensity_minutes", today_date)
+
+    calories_burned = round(float(stats_rec.get("total") or 0))
+    active_calories = round(float(stats_rec.get("active") or 0))
+    resting_calories = round(float(stats_rec.get("resting") or 0))
+    resting_hr = int(round(float(stats_rec.get("resting_hr") or 0))) or None
+    stress_avg = int(round(float(stats_rec.get("stress_avg") or 0))) or None
+
+    steps_today = max(
+        int(float(steps_rec.get("totalSteps") or 0)),
+        int(float(stats_rec.get("steps") or 0)),
+    )
+    steps_goal = int(float(steps_rec.get("stepGoal") or stats_rec.get("steps_goal") or 10000)) or 10000
+
+    hyd_ml = float(hyd_rec.get("intake") or 0)
+    hyd_goal_ml = float(hyd_rec.get("goal") or 2839.0) or 2839.0
+    hydration_oz = round(hyd_ml / 29.5735, 1) if hyd_ml > 0 else 0.0
+    hydration_goal_oz = round(hyd_goal_ml / 29.5735)
+
+    sleep_sec = float(sleep_rec.get("sleepTimeSeconds") or 0)
+    sleep_hours = round(sleep_sec / 3600.0, 1) if sleep_sec > 0 else None
+    sleep_score = None
+    if isinstance(sleep_rec.get("sleepScores"), dict):
+        overall = sleep_rec["sleepScores"].get("overall")
+        if isinstance(overall, dict) and overall.get("value") is not None:
+            sleep_score = int(round(float(overall["value"])))
+
+    hrv_last_night = hrv_rec.get("lastNightAvg") or hrv_rec.get("weeklyAvg")
+    if hrv_last_night is not None:
+        try:
+            hrv_last_night = int(round(float(hrv_last_night)))
+        except (TypeError, ValueError):
+            hrv_last_night = None
+    hrv_status = str(hrv_rec.get("status") or "")
+
+    im_week = im_rec.get("weeklyTotal")
+    im_goal = im_rec.get("goal") or 150
+    latest_weight_lbs = _read_latest_weight_lbs(today_date)
+
+    hour = now.hour
     if readiness_score is not None:
         energy_pct = max(5, min(100, readiness_score))
     elif worked_out_today:
@@ -201,7 +246,136 @@ def _load_fitness_state(today_str):
         "latest_activity_name": latest_activity_name,
         "latest_activity_date": latest_activity_date,
         "energy_pct": energy_pct,
+        "calories_burned": calories_burned,
+        "active_calories": active_calories,
+        "resting_calories": resting_calories,
+        "resting_hr": resting_hr,
+        "stress_avg": stress_avg,
+        "steps_today": steps_today,
+        "steps_goal": steps_goal,
+        "hydration_oz": hydration_oz,
+        "hydration_goal_oz": hydration_goal_oz,
+        "sleep_hours": sleep_hours,
+        "sleep_score": sleep_score,
+        "hrv_last_night": hrv_last_night,
+        "hrv_status": hrv_status,
+        "intensity_minutes_week": int(round(float(im_week))) if im_week is not None else None,
+        "intensity_goal": int(round(float(im_goal))),
+        "latest_weight_lbs": latest_weight_lbs,
     }
+
+
+def _load_today_nutrition(today_str, deficit_target, fitness, now=None):
+    """Read food_logs.json and evaluate calorie deficit (burned vs consumed) with time-of-day pacing."""
+    now = now or datetime.now(EST)
+    calories_in = 0.0
+    protein_g = 0.0
+    carbs_g = 0.0
+    fat_g = 0.0
+    meals_count = 0
+    logged_items = []
+    try:
+        if os.path.exists(FOOD_LOGS_FILE):
+            with open(FOOD_LOGS_FILE, "r", encoding="utf-8") as f:
+                logs = json.load(f)
+            if isinstance(logs, list):
+                for entry in logs:
+                    if isinstance(entry, dict) and entry.get("date") == today_str:
+                        meals_count += 1
+                        calories_in += float(entry.get("calories") or 0)
+                        protein_g += float(entry.get("protein_g") or entry.get("protein") or 0)
+                        carbs_g += float(entry.get("carbs_g") or entry.get("carbs") or 0)
+                        fat_g += float(entry.get("fat_g") or entry.get("fat") or 0)
+                        if entry.get("name"):
+                            logged_items.append(str(entry["name"]))
+    except Exception as e:
+        logger.debug(f"Companion nutrition read skipped: {e}")
+
+    calories_in = round(calories_in)
+    protein_g = round(protein_g)
+    carbs_g = round(carbs_g)
+    fat_g = round(fat_g)
+
+    hour = now.hour
+    day_frac = max(0.08, min(1.0, (hour + now.minute / 60.0) / 24.0))
+    garmin_burned = int(fitness.get("calories_burned") or 0)
+    if garmin_burned > 0:
+        calories_burned = garmin_burned
+        burned_source = "garmin"
+    else:
+        calories_burned = round(1850 * day_frac)
+        burned_source = "estimated"
+
+    # Positive deficit = burned > consumed (weight loss); negative = surplus
+    calorie_deficit = calories_burned - calories_in
+    deficit_target = max(0, int(deficit_target or 500))
+    sweet_min = max(100, deficit_target - 200)
+    sweet_max = deficit_target + 250
+
+    if calorie_deficit < -100:
+        hunger_state = "overeaten"
+        balance_label = "Surplus"
+    elif (
+        (hour >= 10 and calories_in == 0)
+        or (hour >= 14 and calorie_deficit > deficit_target + 450)
+        or (hour >= 18 and calorie_deficit > deficit_target + 300)
+        or (hour >= 19 and calories_in < 1100 and calorie_deficit > 750)
+    ):
+        hunger_state = "hungry"
+        balance_label = "Underfueled"
+    elif sweet_min <= calorie_deficit <= sweet_max:
+        hunger_state = "satisfied"
+        balance_label = "Sweet Spot"
+    elif calorie_deficit > sweet_max:
+        hunger_state = "satisfied"
+        balance_label = "Deep Deficit"
+    else:
+        hunger_state = "satisfied"
+        balance_label = "Light Deficit"
+
+    smart_intake_target = max(1200 if hour >= 18 else 400, calories_burned - deficit_target)
+    fullness_pct = min(100, round((calories_in / max(1, smart_intake_target)) * 100)) if calories_in > 0 else 0
+
+    return {
+        "calories_in": calories_in,
+        "calories_burned": calories_burned,
+        "burned_source": burned_source,
+        "active_calories": int(fitness.get("active_calories") or 0),
+        "resting_calories": int(fitness.get("resting_calories") or 0),
+        "calorie_deficit": calorie_deficit,
+        "deficit_target": deficit_target,
+        "balance_label": balance_label,
+        "smart_intake_target": smart_intake_target,
+        "protein_g": protein_g,
+        "carbs_g": carbs_g,
+        "fat_g": fat_g,
+        "meals_count": meals_count,
+        "logged_items": logged_items[:8],
+        "hunger_state": hunger_state,
+        "fullness_pct": fullness_pct,
+    }
+
+
+def _load_extra_context(today_str):
+    """Load cached weather and Daily Dispatch read-later topics without network calls."""
+    weather = None
+    read_later = []
+    ed_path = os.path.join(GARMIN_CACHE_DIR, "newspaper", "editions", f"{today_str}.json")
+    if os.path.exists(ed_path):
+        try:
+            with open(ed_path, "r", encoding="utf-8") as f:
+                ed = json.load(f)
+            if isinstance(ed, dict) and isinstance(ed.get("weather"), dict):
+                weather = ed["weather"]
+        except Exception:
+            pass
+    try:
+        from newspaper import storage as np_storage
+        ed_set = np_storage.load_editorial_settings()
+        read_later = list(ed_set.get("read_later_topics") or [])[:5]
+    except Exception:
+        pass
+    return {"weather": weather, "read_later_topics": read_later}
 
 
 def _load_tasks_state():
@@ -355,11 +529,13 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
 
     if nutrition["hunger_state"] == "hungry":
         kcal = nutrition["calories_in"]
+        burned = nutrition["calories_burned"]
+        deficit = nutrition["calorie_deficit"]
         nudges.append({
             "text": _pick(
-                f"My tummy's rumbling! Only {kcal} kcal logged so far — grab some fuel!",
-                f"Running on {kcal} kcal today? Bold strategy. Maybe log a meal.",
-                f"Only {kcal} kcal logged today. Nourish yourself when ready.",
+                f"Careful — {deficit} kcal deficit ({kcal} in vs {burned} burned). Grab some protein so you aren't underfueled!",
+                f"{kcal} in vs {burned} burned ({deficit} kcal deficit). Don't starve your recovery.",
+                f"A {deficit} kcal gap ({kcal} in / {burned} out) — nourish yourself with a balanced meal.",
             ),
             "action_label": "Log Food",
             "action_url": "/fitness#section-nutrition",
@@ -367,9 +543,9 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
     elif nutrition["hunger_state"] == "overeaten":
         nudges.append({
             "text": _pick(
-                "Oof, I'm stuffed! A cozy walk later will feel great.",
-                "Food coma achieved. Don't look at me for burpees right now.",
-                "Plenty of fuel today — let digestion settle and rest easy.",
+                f"Currently in a {abs(nutrition['calorie_deficit'])} kcal surplus — a brisk walk later will balance it out!",
+                f"Intake ({nutrition['calories_in']} kcal) passed burn ({nutrition['calories_burned']} kcal). Time for a walk.",
+                "Intake is slightly ahead of burn today — stay hydrated and keep moving gently.",
             ),
             "action_label": "Nutrition",
             "action_url": "/fitness#section-nutrition",
@@ -450,16 +626,19 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
     }
 
 
-def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, force_refresh=False):
-    """Use Gemini to generate dynamic mood, thought, nudges, and pet quips, cached for 30m."""
-    now = datetime.now(EST)
-    fallback = _build_fallback_brain(settings["personality"], base_mood, fitness, nutrition, task_data)
-
-    # Compact context snapshot for fingerprinting + prompt
+def _build_ai_context(settings, fitness, nutrition, task_data, extra=None, now=None):
+    """Assemble full structured context across Time, Fitness, Deficit/Nutrition, Tasks, Weather & Reading."""
+    now = now or datetime.now(EST)
+    extra = extra or {}
     s = task_data["summary"]
     prompts = task_data["prompts"]
-    ctx = {
-        "hour": now.hour,
+    hour = now.hour
+    day_phase = "morning" if hour < 11 else "midday" if hour < 17 else "evening" if hour < 21 else "night"
+
+    return {
+        "current_time": now.strftime("%I:%M %p").lstrip("0"),
+        "hour": hour,
+        "day_phase": day_phase,
         "day_of_week": now.strftime("%A"),
         "animal": settings["animal"],
         "name": settings["name"],
@@ -470,13 +649,36 @@ def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, force
             "worked_out_today": fitness["worked_out_today"],
             "latest_activity": fitness["latest_activity_name"],
             "latest_activity_date": fitness["latest_activity_date"],
+            "steps_today": fitness["steps_today"],
+            "steps_goal": fitness["steps_goal"],
+            "hydration_oz": fitness["hydration_oz"],
+            "hydration_goal_oz": fitness["hydration_goal_oz"],
+            "sleep_hours": fitness["sleep_hours"],
+            "sleep_score": fitness["sleep_score"],
+            "resting_hr": fitness["resting_hr"],
+            "hrv_last_night": fitness["hrv_last_night"],
+            "hrv_status": fitness["hrv_status"],
+            "stress_avg": fitness["stress_avg"],
+            "intensity_minutes_week": fitness["intensity_minutes_week"],
+            "intensity_goal": fitness["intensity_goal"],
+            "latest_weight_lbs": fitness["latest_weight_lbs"],
         },
-        "nutrition": {
-            "calories_in": nutrition["calories_in"],
-            "calorie_target": nutrition["calorie_target"],
+        "nutrition_balance": {
+            "goal": "small sustainable calorie deficit for weight loss without underfueling",
+            "calories_consumed": nutrition["calories_in"],
+            "calories_burned": nutrition["calories_burned"],
+            "burned_source": nutrition["burned_source"],
+            "active_calories": nutrition["active_calories"],
+            "resting_calories": nutrition["resting_calories"],
+            "calorie_deficit": nutrition["calorie_deficit"],
+            "target_deficit": nutrition["deficit_target"],
+            "balance_label": nutrition["balance_label"],
             "protein_g": nutrition["protein_g"],
-            "meals_count": nutrition["meals_count"],
-            "hunger_state": nutrition["hunger_state"],
+            "carbs_g": nutrition["carbs_g"],
+            "fat_g": nutrition["fat_g"],
+            "meals_logged": nutrition["meals_count"],
+            "logged_items": nutrition["logged_items"],
+            "fuel_state": nutrition["hunger_state"],
         },
         "tasks": {
             "done_today": s.get("done_today", 0),
@@ -503,16 +705,31 @@ def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, force
             "has_weekend_plan": prompts.get("has_weekend_plan", False),
             "has_week_plan": prompts.get("has_week_plan", False),
         },
+        "weather": extra.get("weather"),
+        "read_later_topics": extra.get("read_later_topics") or [],
     }
+
+
+def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, extra=None, force_refresh=False):
+    """Use Gemini to generate dynamic mood, thought, nudges, and pet quips, cached for 30m."""
+    now = datetime.now(EST)
+    fallback = _build_fallback_brain(settings["personality"], base_mood, fitness, nutrition, task_data)
+    ctx = _build_ai_context(settings, fitness, nutrition, task_data, extra=extra, now=now)
+    s = task_data["summary"]
+    prompts = task_data["prompts"]
 
     fp_raw = json.dumps({
         "animal": settings["animal"],
         "name": settings["name"],
         "personality": settings["personality"],
+        "deficit_target": settings["deficit_target"],
         "half_hour": f"{now.date().isoformat()}-{now.hour}:{now.minute // 30}",
         "readiness": fitness["readiness_score"],
         "worked_out": fitness["worked_out_today"],
-        "kcal": nutrition["calories_in"],
+        "steps": fitness["steps_today"] // 1000,
+        "hyd": int(fitness["hydration_oz"] // 16),
+        "kcal_in": nutrition["calories_in"],
+        "kcal_out": nutrition["calories_burned"] // 100,
         "done": s.get("done_today", 0),
         "due": s.get("due_today", 0),
         "dismissed": s.get("dismissed_today", 0),
@@ -544,21 +761,23 @@ def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, force
     try:
         from newspaper import engine as np_engine
         model_pref = np_engine._get_preferred_ai_model()
-        prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal dashboard suite (Fitness + Nutrition + Task Manager).
+        prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal command center (Fitness + Nutrition + Task Manager + Daily Dispatch).
 Your personality mode is: {settings['personality']}
 - cheerleader: upbeat, warm, enthusiastic, celebratory
 - sarcastic: dry humor, playfully dramatic, teasing but genuinely supportive
 - zen: calm, grounded, gentle, concise
 
+Important nutrition context: Aaron is trying to lose weight via a SMALL sustainable calorie deficit (~{nutrition['deficit_target']} kcal deficit by end of day), NOT a static 2200 kcal target, and NOT underfueling! Evaluate calories_consumed vs calories_burned in light of current_time ({ctx['current_time']}, {ctx['day_phase']}).
+
 Live snapshot of Aaron's day right now:
 {json.dumps(ctx, ensure_ascii=False)}
 
-Synthesize EVERYTHING above (fitness readiness/workouts, hunger/food logs, completed wins, pending habits, weekly run/bike minimums, urgent house chores, and work focus) into fresh, natural personality-driven reactions — NOT generic templates!
+Synthesize EVERYTHING above (time of day, calorie deficit vs burn, protein, hydration, steps, sleep/HRV/readiness, workouts, completed wins, pending habits, weekly run/bike minimums, urgent house chores, and work focus) into fresh, natural personality-driven reactions!
 
 Return a JSON object with these exact keys:
 - "mood": one of ["celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad"]
-- "mood_label": short 2-3 word status badge with 1 emoji (e.g. "Fired Up ⚡", "Side-Eyeing Chores 👀", "Cozy & Fed 😊")
-- "thought": 1 punchy sentence (max 140 chars) reacting naturally to his current combination of fitness, food, and tasks.
+- "mood_label": short 2-3 word status badge with 1 emoji (e.g. "Fired Up ⚡", "Side-Eyeing Chores 👀", "Sweet Spot 🎯")
+- "thought": 1 punchy sentence (max 140 chars) reacting naturally to his current combination of fitness, calorie deficit, time of day, and tasks.
 - "nudges": array of 2 to 3 specific, actionable nudges, each with:
   - "text": concise 1-sentence nudge referencing a real item/metric (max 130 chars)
   - "action_label": short 2-3 word button text
@@ -612,17 +831,129 @@ Return a JSON object with these exact keys:
         return fallback
 
 
+def _build_fallback_chat_reply(message, ctx, base_mood):
+    """Context-aware fallback reply when Gemini API is unavailable."""
+    low = (message or "").lower()
+    nb = ctx["nutrition_balance"]
+    fit = ctx["fitness"]
+    tsk = ctx["tasks"]
+    deficit = nb["calorie_deficit"]
+    burned = nb["calories_burned"]
+    consumed = nb["calories_consumed"]
+
+    if any(k in low for k in ("context", "what do you know", "see", "data")):
+        parts = [
+            f"It's {ctx['current_time']} on {ctx['day_of_week']}.",
+            f"Calories: {consumed:,} in vs {burned:,} burned ({deficit:+,} gap, {nb['balance_label']}).",
+            f"Fitness: {fit['steps_today']:,} steps, {fit['hydration_oz']} oz water"
+            + (f", readiness {fit['readiness_score']}" if fit["readiness_score"] is not None else "")
+            + (f", sleep {fit['sleep_hours']}h" if fit["sleep_hours"] else "") + ".",
+            f"Tasks: {tsk['done_today']}/{tsk['due_today']} today ({tsk['points_today']} pts, {tsk['overdue_count']} overdue).",
+        ]
+        return {"reply": " ".join(parts), "mood": base_mood, "ai_powered": False}
+
+    if any(k in low for k in ("deficit", "calor", "burn", "eat", "food", "meal", "hungry", "protein")):
+        return {
+            "reply": f"At {ctx['current_time']}, you've logged {consumed:,} kcal ({nb['protein_g']}g protein) against {burned:,} kcal burned — a {deficit} kcal deficit ({nb['balance_label']}, target ~{nb['target_deficit']} kcal).",
+            "mood": base_mood,
+            "ai_powered": False,
+        }
+
+    if any(k in low for k in ("step", "water", "hydrat", "sleep", "readiness", "hrv", "workout", "recover")):
+        bits = [f"{fit['steps_today']:,}/{fit['steps_goal']:,} steps", f"{fit['hydration_oz']}/{fit['hydration_goal_oz']} oz water"]
+        if fit["readiness_score"] is not None:
+            bits.append(f"readiness {fit['readiness_score']}")
+        if fit["sleep_hours"]:
+            bits.append(f"{fit['sleep_hours']}h sleep")
+        if fit["hrv_last_night"]:
+            bits.append(f"HRV {fit['hrv_last_night']}ms")
+        return {"reply": f"Here's your body snapshot at {ctx['current_time']}: " + ", ".join(bits) + ".", "mood": base_mood, "ai_powered": False}
+
+    if any(k in low for k in ("task", "todo", "do next", "chore", "work", "habit")):
+        next_item = (tsk["pending_today"] or [None])[0]
+        if next_item:
+            return {"reply": f"You've finished {tsk['done_today']}/{tsk['due_today']} today ({tsk['points_today']} pts). Up next: '{next_item}'.", "mood": base_mood, "ai_powered": False}
+        return {"reply": f"You're caught up on Today's list ({tsk['points_today']} pts, {tsk['streak']}d streak)!", "mood": base_mood, "ai_powered": False}
+
+    return {
+        "reply": f"I'm {ctx['name']}! At {ctx['current_time']} you're at a {deficit} kcal deficit ({consumed:,} in vs {burned:,} burned) and {tsk['done_today']}/{tsk['due_today']} tasks done. Ask me about your deficit, recovery, or what to tackle next!",
+        "mood": base_mood,
+        "ai_powered": False,
+    }
+
+
+def chat_with_companion(message, history=None):
+    """Interactive chat with the companion using full live fitness, deficit, time, and task context."""
+    clean_msg = str(message or "").strip()[:600]
+    if not clean_msg:
+        raise ValueError("Message cannot be empty")
+
+    now = datetime.now(EST)
+    today_str = now.date().isoformat()
+    settings = load_companion_settings()
+    fitness = _load_fitness_state(today_str, now=now)
+    nutrition = _load_today_nutrition(today_str, settings["deficit_target"], fitness, now=now)
+    task_data = _load_tasks_state()
+    extra = _load_extra_context(today_str)
+    base_mood = _determine_mood(fitness, nutrition, task_data)
+    ctx = _build_ai_context(settings, fitness, nutrition, task_data, extra=extra, now=now)
+
+    fallback = _build_fallback_chat_reply(clean_msg, ctx, base_mood)
+    if not os.getenv("GEMINI_API_KEY"):
+        return fallback
+
+    safe_hist = []
+    if isinstance(history, list):
+        for item in history[-8:]:
+            if isinstance(item, dict) and item.get("text"):
+                role = "Aaron" if item.get("role") == "user" else settings["name"]
+                safe_hist.append(f"{role}: {str(item['text']).strip()[:300]}")
+    hist_block = "\n".join(safe_hist) if safe_hist else "(new conversation)"
+
+    try:
+        from newspaper import engine as np_engine
+        model_pref = np_engine._get_preferred_ai_model()
+        prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal command center.
+Personality mode: {settings['personality']} (cheerleader = upbeat & warm, sarcastic = dry & playful coach, zen = calm & concise).
+
+Live context right now:
+{json.dumps(ctx, ensure_ascii=False)}
+
+Recent chat:
+{hist_block}
+
+Aaron just said: "{clean_msg}"
+
+Reply directly as {settings['name']} in 1–3 concise, helpful sentences grounded in his real numbers (time of day, calorie deficit = burned minus consumed, protein, hydration, steps, sleep/HRV/readiness, tasks, chores, weather).
+Return JSON with keys:
+- "reply": your response text (max 420 chars)
+- "mood": one of ["celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad"]
+"""
+        ai_res, _ = np_engine._call_gemini_json(prompt, model_name=model_pref)
+        if not isinstance(ai_res, dict) or not str(ai_res.get("reply") or "").strip():
+            return fallback
+        reply_txt = str(ai_res["reply"]).strip()[:500]
+        mood = str(ai_res.get("mood") or base_mood).lower()
+        if mood not in VALID_MOODS:
+            mood = base_mood
+        return {"reply": reply_txt, "mood": mood, "ai_powered": True}
+    except Exception as e:
+        logger.debug(f"Companion chat fallback used: {e}")
+        return fallback
+
+
 def get_companion_state(force_refresh=False):
     """Return complete companion mood, AI thought, stats, nudges, and settings."""
     now = datetime.now(EST)
     today_str = now.date().isoformat()
     settings = load_companion_settings()
 
-    fitness = _load_fitness_state(today_str)
-    nutrition = _load_today_nutrition(today_str, settings["calorie_target"])
+    fitness = _load_fitness_state(today_str, now=now)
+    nutrition = _load_today_nutrition(today_str, settings["deficit_target"], fitness, now=now)
     task_data = _load_tasks_state()
+    extra = _load_extra_context(today_str)
     base_mood = _determine_mood(fitness, nutrition, task_data)
-    brain = _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, force_refresh=force_refresh)
+    brain = _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, extra=extra, force_refresh=force_refresh)
 
     return {
         "settings": settings,
@@ -631,14 +962,26 @@ def get_companion_state(force_refresh=False):
         "thought": brain["thought"],
         "ai_powered": brain.get("ai_powered", False),
         "stats": {
+            "current_time": now.strftime("%I:%M %p").lstrip("0"),
             "energy_pct": fitness["energy_pct"],
             "readiness_score": fitness["readiness_score"],
             "readiness_category": fitness["readiness_category"],
             "worked_out_today": fitness["worked_out_today"],
             "latest_activity_name": fitness["latest_activity_name"],
+            "steps_today": fitness["steps_today"],
+            "steps_goal": fitness["steps_goal"],
+            "hydration_oz": fitness["hydration_oz"],
+            "hydration_goal_oz": fitness["hydration_goal_oz"],
+            "sleep_hours": fitness["sleep_hours"],
+            "sleep_score": fitness["sleep_score"],
+            "hrv_last_night": fitness["hrv_last_night"],
             "fullness_pct": nutrition["fullness_pct"],
             "calories_in": nutrition["calories_in"],
-            "calorie_target": nutrition["calorie_target"],
+            "calories_burned": nutrition["calories_burned"],
+            "burned_source": nutrition["burned_source"],
+            "calorie_deficit": nutrition["calorie_deficit"],
+            "deficit_target": nutrition["deficit_target"],
+            "balance_label": nutrition["balance_label"],
             "protein_g": nutrition["protein_g"],
             "hunger_state": nutrition["hunger_state"],
             "task_score_pct": task_data["task_score_pct"],

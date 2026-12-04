@@ -3,12 +3,29 @@
 
     let compState = null;
     let popoverOpen = false;
-    let popoverTab = "status"; // "status" | "customize"
+    let popoverTab = "status"; // "status" | "chat" | "customize"
     let bubbleDismissed = false;
     let nudgeIndex = 0;
     let petIndex = 0;
     let customPetQuip = null;
     let refreshingAi = false;
+    let chatSending = false;
+    const CHAT_STORAGE_KEY = "companion_chat_history_v1";
+    let chatHistory = (() => {
+        try {
+            const raw = sessionStorage.getItem(CHAT_STORAGE_KEY);
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+            return [];
+        }
+    })();
+
+    function saveChatHistory() {
+        try {
+            sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(chatHistory.slice(-16)));
+        } catch (_) {}
+    }
 
     const ANIMAL_META = {
         penguin: { emoji: "🐧", label: "Penguin" },
@@ -292,8 +309,18 @@
             const energyLabel = st.readiness_score !== null && st.readiness_score !== undefined
                 ? `Readiness ${st.readiness_score}${st.worked_out_today ? " · Worked out!" : ""}`
                 : (st.worked_out_today ? "Worked out today!" : "Synced via Garmin");
-            const fuelLabel = `${st.calories_in || 0} / ${st.calorie_target || 2200} kcal (${st.hunger_state || "ok"})`;
+            const cIn = st.calories_in || 0;
+            const cOut = st.calories_burned || 0;
+            const defVal = st.calorie_deficit ?? (cOut - cIn);
+            const defSign = defVal >= 0 ? `-${defVal}` : `+${Math.abs(defVal)}`;
+            const fuelLabel = `${cIn.toLocaleString()} in · ${cOut.toLocaleString()} out (${defSign} kcal • ${st.balance_label || "On Pace"})`;
             const tasksLabel = `${st.done_today || 0}/${st.due_today || 0} today · ${st.points_today || 0} pts`;
+
+            const extraChips = [];
+            if (st.steps_today) extraChips.push(`👟 ${Number(st.steps_today).toLocaleString()} steps`);
+            if (st.hydration_oz) extraChips.push(`💧 ${st.hydration_oz} oz`);
+            if (st.sleep_hours) extraChips.push(`😴 ${st.sleep_hours}h`);
+            if (st.protein_g) extraChips.push(`🥩 ${st.protein_g}g pro`);
 
             const statusBody = `
                 ${compState.thought ? `<div style="font-size:0.79rem;color:#e2e8f0;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.2);border-radius:0.65rem;padding:0.5rem 0.65rem;">“${escapeHtml(compState.thought)}”</div>` : ""}
@@ -302,13 +329,14 @@
                     <div class="comp-track"><div class="comp-fill comp-fill-energy" style="width:${st.energy_pct || 70}%"></div></div>
                 </div>
                 <div class="comp-meter">
-                    <div class="comp-meter-row"><span>🍎 Fuel &amp; Hunger</span><span>${escapeHtml(fuelLabel)}</span></div>
+                    <div class="comp-meter-row"><span>🔥 Calorie Balance</span><span>${escapeHtml(fuelLabel)}</span></div>
                     <div class="comp-track"><div class="comp-fill ${st.hunger_state === "overeaten" ? "comp-fill-fuel-over" : "comp-fill-fuel"}" style="width:${st.fullness_pct || 0}%"></div></div>
                 </div>
                 <div class="comp-meter">
                     <div class="comp-meter-row"><span>✅ Tasks &amp; Habits</span><span>${escapeHtml(tasksLabel)}</span></div>
                     <div class="comp-track"><div class="comp-fill comp-fill-tasks" style="width:${st.task_score_pct || 0}%"></div></div>
                 </div>
+                ${extraChips.length ? `<div class="comp-context-chips">${extraChips.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</div>` : ""}
                 ${activeNudge ? `
                     <div class="companion-bubble" style="max-width:100%;border-radius:0.7rem;">
                         <div>${escapeHtml(activeNudge.text)}</div>
@@ -319,9 +347,45 @@
                     </div>
                 ` : ""}
                 <div class="comp-actions-row">
-                    <button type="button" class="comp-btn comp-btn-primary" onclick="companionPet()">❤️ Pet</button>
-                    <button type="button" class="comp-btn" onclick="companionRefreshAi()" ${refreshingAi ? "disabled" : ""}>${refreshingAi ? "Thinking..." : "✨ Fresh Thought"}</button>
+                    <button type="button" class="comp-btn comp-btn-primary" onclick="companionSwitchPopTab('chat')">💬 Chat</button>
+                    <button type="button" class="comp-btn" onclick="companionPet()">❤️ Pet</button>
+                    <button type="button" class="comp-btn" onclick="companionRefreshAi()" ${refreshingAi ? "disabled" : ""}>${refreshingAi ? "..." : "✨ Refresh"}</button>
                     <button type="button" class="comp-btn" onclick="companionSetMinimized(${!s.minimized})">${s.minimized ? "Expand" : "Hide"}</button>
+                </div>
+            `;
+
+            const quickPrompts = [
+                "How's my deficit?",
+                "What should I do next?",
+                "Am I recovered?",
+                "What context do you have?",
+            ];
+            const chatBody = `
+                <div class="comp-chat-log" id="comp-chat-log">
+                    ${chatHistory.length === 0 ? `
+                        <div class="comp-chat-empty">
+                            <div>Ask ${escapeHtml(s.name || "me")} about your calorie deficit, recovery, steps, water, or tasks!</div>
+                            <div class="comp-chat-starters">
+                                ${quickPrompts.map((q) => `<button type="button" class="comp-starter-chip" onclick="companionAskQuick('${escapeHtml(q)}')">${escapeHtml(q)}</button>`).join("")}
+                            </div>
+                        </div>
+                    ` : chatHistory.map((m) => `
+                        <div class="comp-chat-msg ${m.role === "user" ? "is-user" : "is-bot"}">
+                            ${m.role !== "user" ? `<span class="comp-chat-ava">${meta.emoji}</span>` : ""}
+                            <div class="comp-chat-bubble">${escapeHtml(m.text)}</div>
+                        </div>
+                    `).join("")}
+                    ${chatSending ? `
+                        <div class="comp-chat-msg is-bot">
+                            <span class="comp-chat-ava">${meta.emoji}</span>
+                            <div class="comp-chat-bubble is-typing">Thinking...</div>
+                        </div>
+                    ` : ""}
+                </div>
+                <div class="comp-chat-input-row">
+                    <input type="text" id="comp-chat-inp" placeholder="Ask ${escapeHtml(s.name || "Pip")}..." maxlength="400" onkeydown="if(event.key==='Enter'){event.preventDefault();companionSendChat();}" ${chatSending ? "disabled" : ""} />
+                    <button type="button" class="comp-btn comp-btn-primary" onclick="companionSendChat()" ${chatSending ? "disabled" : ""}>Send</button>
+                    ${chatHistory.length > 0 ? `<button type="button" class="comp-btn" onclick="companionClearChat()" title="Clear chat">✕</button>` : ""}
                 </div>
             `;
 
@@ -350,8 +414,8 @@
                     </select>
                 </div>
                 <div class="comp-form-group">
-                    <label for="comp-kcal-inp">Daily Calorie Target (for hunger mood)</label>
-                    <input type="number" id="comp-kcal-inp" min="800" max="6000" step="50" value="${s.calorie_target || 2200}">
+                    <label for="comp-deficit-inp">Target Calorie Deficit (burned − eaten)</label>
+                    <input type="number" id="comp-deficit-inp" min="0" max="1500" step="50" value="${s.deficit_target ?? 500}">
                 </div>
                 <label class="comp-toggle-row">
                     <span>Show reminder nudges</span>
@@ -361,6 +425,8 @@
                     <button type="button" class="comp-btn comp-btn-primary" onclick="companionSaveCustomization()">Save Companion</button>
                 </div>
             `;
+
+            const activeBody = popoverTab === "chat" ? chatBody : (popoverTab === "customize" ? customizeBody : statusBody);
 
             popoverHtml = `
                 <div class="companion-popover" role="dialog" aria-label="${escapeHtml(s.name)} Companion Card">
@@ -373,11 +439,12 @@
                         <button type="button" class="companion-bubble-close" onclick="companionTogglePopover()" aria-label="Close">✕</button>
                     </div>
                     <div class="companion-pop-tabs">
-                        <button type="button" class="companion-pop-tab ${popoverTab === "status" ? "active" : ""}" onclick="companionSwitchPopTab('status')">Status &amp; Nudges</button>
+                        <button type="button" class="companion-pop-tab ${popoverTab === "status" ? "active" : ""}" onclick="companionSwitchPopTab('status')">Status</button>
+                        <button type="button" class="companion-pop-tab ${popoverTab === "chat" ? "active" : ""}" onclick="companionSwitchPopTab('chat')">💬 Chat</button>
                         <button type="button" class="companion-pop-tab ${popoverTab === "customize" ? "active" : ""}" onclick="companionSwitchPopTab('customize')">Customize</button>
                     </div>
                     <div class="companion-pop-body">
-                        ${popoverTab === "status" ? statusBody : customizeBody}
+                        ${activeBody}
                     </div>
                 </div>
             `;
@@ -385,6 +452,7 @@
 
         const particle = MOOD_PARTICLES[mood] || "";
 
+        const root = ensureRoot();
         root.innerHTML = `
             ${popoverHtml}
             ${bubbleHtml}
@@ -396,6 +464,12 @@
                 </button>
             </div>
         `;
+        if (popoverOpen && popoverTab === "chat") {
+            const log = document.getElementById("comp-chat-log");
+            if (log) log.scrollTop = log.scrollHeight;
+            const inp = document.getElementById("comp-chat-inp");
+            if (inp && !chatSending) setTimeout(() => inp.focus(), 20);
+        }
     }
 
     async function fetchCompanionState(forceRefresh = false) {
@@ -505,7 +579,7 @@
             animal: (compState && compState.settings && compState.settings.animal) || "penguin",
             name: (document.getElementById("comp-name-inp") || {}).value || "Pip",
             personality: (document.getElementById("comp-pers-sel") || {}).value || "cheerleader",
-            calorie_target: Number((document.getElementById("comp-kcal-inp") || {}).value || 2200),
+            deficit_target: Number((document.getElementById("comp-deficit-inp") || {}).value || 500),
             nudges_enabled: !!(document.getElementById("comp-nudges-chk") || {}).checked,
         };
         try {
@@ -522,6 +596,52 @@
                 renderCompanion();
             }
         } catch (_) {}
+    };
+
+    window.companionAskQuick = function (q) {
+        const inp = document.getElementById("comp-chat-inp");
+        if (inp) inp.value = q;
+        window.companionSendChat(q);
+    };
+
+    window.companionClearChat = function () {
+        chatHistory = [];
+        saveChatHistory();
+        renderCompanion();
+    };
+
+    window.companionSendChat = async function (overrideMsg) {
+        if (chatSending) return;
+        const inp = document.getElementById("comp-chat-inp");
+        const msg = String(overrideMsg !== undefined ? overrideMsg : (inp ? inp.value : "")).trim();
+        if (!msg) return;
+
+        const prevHistory = chatHistory.slice(-8);
+        chatHistory.push({ role: "user", text: msg });
+        saveChatHistory();
+        chatSending = true;
+        renderCompanion();
+
+        try {
+            const resp = await fetch("/api/companion/chat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ message: msg, history: prevHistory }),
+            });
+            if (resp.ok) {
+                const data = await resp.json();
+                chatHistory.push({ role: "assistant", text: data.reply || "..." });
+                if (data.mood && compState) compState.mood = data.mood;
+            } else {
+                chatHistory.push({ role: "assistant", text: "Hmm, I tripped over a wire. Try asking again!" });
+            }
+        } catch (_) {
+            chatHistory.push({ role: "assistant", text: "Couldn't reach the server right now." });
+        } finally {
+            chatSending = false;
+            saveChatHistory();
+            renderCompanion();
+        }
     };
 
     document.addEventListener("DOMContentLoaded", () => fetchCompanionState(false));

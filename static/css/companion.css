@@ -572,3 +572,121 @@
     from { opacity: 0; transform: translateY(6px); }
     to { opacity: 1; transform: translateY(0); }
 }
+
+/* Context Chips & Interactive Chat */
+.comp-context-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.comp-context-chips span {
+    font-size: 0.7rem;
+    color: #cbd5e1;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 999px;
+    padding: 0.14rem 0.48rem;
+}
+
+.comp-chat-log {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    min-height: 170px;
+    max-height: 230px;
+    overflow-y: auto;
+    padding-right: 0.2rem;
+}
+
+.comp-chat-empty {
+    font-size: 0.76rem;
+    color: #94a3b8;
+    line-height: 1.4;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.comp-chat-starters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.comp-starter-chip {
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    color: #7dd3fc;
+    border-radius: 999px;
+    padding: 0.22rem 0.55rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.comp-starter-chip:hover {
+    background: rgba(56, 189, 248, 0.22);
+}
+
+.comp-chat-msg {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.35rem;
+}
+
+.comp-chat-msg.is-user {
+    justify-content: flex-end;
+}
+
+.comp-chat-ava {
+    font-size: 0.9rem;
+    flex-shrink: 0;
+}
+
+.comp-chat-bubble {
+    max-width: 82%;
+    font-size: 0.77rem;
+    line-height: 1.38;
+    padding: 0.42rem 0.6rem;
+    border-radius: 0.75rem;
+    background: rgba(30, 41, 59, 0.92);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    color: #e2e8f0;
+    white-space: pre-wrap;
+}
+
+.comp-chat-msg.is-user .comp-chat-bubble {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: #f8fafc;
+}
+
+.comp-chat-bubble.is-typing {
+    color: #94a3b8;
+    font-style: italic;
+}
+
+.comp-chat-input-row {
+    display: flex;
+    gap: 0.35rem;
+    align-items: center;
+    padding-top: 0.25rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.comp-chat-input-row input {
+    flex: 1;
+    min-width: 0;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    border-radius: 0.55rem;
+    color: #f8fafc;
+    padding: 0.38rem 0.55rem;
+    font-size: 0.78rem;
+}
+
+.comp-chat-input-row input:focus {
+    outline: none;
+    border-color: #38bdf8;
+}
