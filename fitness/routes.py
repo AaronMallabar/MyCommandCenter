@@ -23,7 +23,7 @@ from core import (
     save_json,
     save_settings,
 )
-from . import companion, fitness_bp
+from . import fitness_bp
 from .pb_parser import pb_parse_activity_details
 from . import garmin_client as gc
 from .garmin_client import (
@@ -60,48 +60,6 @@ FOOD_LOGS_FILE = "food_logs.json"
 CUSTOM_FOODS_FILE = "custom_foods.json"
 food_logs_lock = threading.Lock()
 
-
-@fitness_bp.route('/api/companion', methods=['GET'])
-@login_required
-def get_companion_api():
-    """Return Suite Companion mood, fitness/nutrition/task bars, and AI nudges."""
-    try:
-        from fitness import companion
-        refresh = request.args.get('refresh', '').lower() in ('1', 'true', 'yes')
-        return jsonify(companion.get_companion_state(force_refresh=refresh))
-    except Exception as e:
-        logger.error(f"Error building companion state: {e}")
-        return jsonify({'error': str(e)}), 500
-
-@fitness_bp.route('/api/companion/settings', methods=['PUT'])
-@login_required
-def update_companion_settings_api():
-    """Update Suite Companion animal, name, personality, and preferences."""
-    try:
-        from fitness import companion
-        payload = request.get_json(silent=True) or {}
-        companion.save_companion_settings(payload)
-        return jsonify(companion.get_companion_state())
-    except Exception as e:
-        logger.error(f"Error updating companion settings: {e}")
-        return jsonify({'error': str(e)}), 500
-
-
-@fitness_bp.route('/api/companion/chat', methods=['POST'])
-@login_required
-def chat_companion_api():
-    """Interactive AI chat with the Suite Companion using full live suite context."""
-    try:
-        from fitness import companion
-        payload = request.get_json(silent=True) or {}
-        message = payload.get('message', '')
-        history = payload.get('history') or []
-        return jsonify(companion.chat_with_companion(message, history=history))
-    except ValueError as e:
-        return jsonify({'error': str(e)}), 400
-    except Exception as e:
-        logger.error(f"Error chatting with companion: {e}")
-        return jsonify({'error': str(e)}), 500
 
 _LIVE_MODELS_CACHE = {'timestamp': 0, 'models': None}
 

@@ -11,30 +11,55 @@ flowchart TB
 
     subgraph Flask["Flask Application"]
         App["app.py\nAuth, Home Hub, Settings, Warmup & Updates"]
-        Core["core/\nShared Helpers (auth, JSON, Gemini, timezone)"]
-        Fitness["fitness/ Blueprint\nFitness, Garmin Sync, Nutrition, Companion & PBs"]
-        News["newspaper/ Blueprint\nDaily Dispatch (12 routes)"]
-        Tasks["tasks/ Blueprint\nTasks & Habits (24 routes)"]
+        Core["core/\nShared Helpers (login_required, JSON, Gemini, timezone)"]
+        Comp["companion/ Blueprint\nShared AI Companion (routes.py, engine.py)"]
+        Fitness["fitness/ Blueprint\nFitness, Garmin Sync, Nutrition & PBs\n(routes.py, garmin_client.py, pb_parser.py)"]
+        News["newspaper/ Blueprint\nDaily Dispatch\n(routes.py, engine.py, storage.py)"]
+        Tasks["tasks/ Blueprint\nTasks & Habits\n(routes.py, engine.py, storage.py)"]
     end
 
     Gunicorn --> App
     App --> Core
+    App --> Comp
     App --> Fitness
     App --> News
     App --> Tasks
+    Comp --> Core
     Fitness --> Core
+    News --> Core
+    Tasks --> Core
 
     subgraph Storage["Local Storage & Caches"]
-        GarminCache["garmin_cache/\nGarmin metrics & activity_details/"]
+        GarminCache["garmin_cache/\nGarmin metrics, newspaper/, tasks/ & companion_*"]
         DataDir["data/\nupdate.log & weather_cache.json"]
+        RootJson["food_logs.json, custom_foods.json,\nsettings.json & muscle_mapping.json"]
     end
 
     App --> DataDir
+    Comp --> GarminCache
+    Comp --> RootJson
     Fitness --> GarminCache
     Fitness --> DataDir
-    Fitness -->|Sync| GarminAPI["Garmin Connect"]
-    Fitness -->|AI| Gemini["Google Gemini API"]
-    Fitness -->|Weather| OpenMeteo["Open-Meteo API"]
+    Fitness --> RootJson
+    News --> GarminCache
+    Tasks --> GarminCache
+
+    subgraph External["External APIs"]
+        GarminAPI["Garmin Connect"]
+        Gemini["Google Gemini API"]
+        OpenMeteo["Open-Meteo & Nominatim"]
+        WebFeeds["RSS Feeds, Wikipedia & Comics"]
+    end
+
+    Fitness --> GarminAPI
+    Fitness --> Gemini
+    Fitness --> OpenMeteo
+    Comp --> Gemini
+    News --> Gemini
+    News --> OpenMeteo
+    News --> WebFeeds
+    Tasks --> Gemini
+    Tasks --> OpenMeteo
 ```
 
 ## Folder Structure
@@ -47,24 +72,30 @@ MyCommandCenter/
 ├── core/                      # Shared core helpers (avoids circular imports across blueprints)
 │   └── __init__.py            # login_required, load_json/save_json, Gemini helper, settings, EST/get_today
 │
-├── fitness/                   # Fitness, Health, Nutrition & Companion module (Flask Blueprint, url_prefix="")
+├── companion/                 # Shared Suite AI Companion (Flask Blueprint, url_prefix="")
+│   ├── __init__.py            # companion_bp blueprint definition
+│   ├── routes.py              # /api/companion, /api/companion/settings, /api/companion/chat
+│   └── engine.py              # Cross-suite companion mood, context aggregation, & AI chat
+│
+├── fitness/                   # Fitness, Health, Nutrition & PBs module (Flask Blueprint, url_prefix="")
 │   ├── __init__.py            # fitness_bp blueprint definition
-│   ├── routes.py              # Fitness dashboard, Garmin stats/history, analytics, nutrition, companion & PB routes
+│   ├── routes.py              # Fitness dashboard, Garmin stats/history, analytics, nutrition, & PB routes
 │   ├── garmin_client.py       # GarminPersistence, GarminSyncManager, PolylineCache, warmup & background fetchers
-│   ├── companion.py           # AI Companion logic
 │   └── pb_parser.py           # Personal bests parser
 │
-├── newspaper/                 # Daily Dispatch module (Flask Blueprint)
-│   ├── routes.py              # 12 newspaper routes
-│   ├── engine.py              # Content & Wikipedia/news fetching
-│   ├── storage.py             # Persistence helpers
+├── newspaper/                 # Daily Dispatch module (Flask Blueprint, url_prefix="/newspaper")
+│   ├── __init__.py            # newspaper_bp blueprint definition
+│   ├── routes.py              # Newspaper page & API routes
+│   ├── engine.py              # RSS, Wikipedia, comics, weather, & Gemini editorial synthesis
+│   ├── storage.py             # Persistence helpers (garmin_cache/newspaper/)
 │   ├── static/                # Module JS & CSS
 │   └── templates/             # Module HTML templates
 │
-├── tasks/                     # Tasks & Habits module (Flask Blueprint)
-│   ├── routes.py              # 24 task/habit routes
-│   ├── engine.py              # Task & weather engine
-│   ├── storage.py             # Persistence helpers
+├── tasks/                     # Tasks & Habits module (Flask Blueprint, url_prefix="/tasks")
+│   ├── __init__.py            # tasks_bp blueprint definition
+│   ├── routes.py              # Tasks, habits, & planner routes
+│   ├── engine.py              # Task/habit engine, Garmin auto-completion, & weekend weather
+│   ├── storage.py             # Persistence helpers (garmin_cache/tasks/)
 │   ├── static/                # Module JS & CSS
 │   └── templates/             # Module HTML templates
 │

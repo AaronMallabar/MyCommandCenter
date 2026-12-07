@@ -1,9 +1,8 @@
 from datetime import datetime
 import logging
-import os
-from functools import wraps
-from flask import current_app, jsonify, redirect, render_template, request, session, url_for
+from flask import jsonify, render_template, request
 
+from core import login_required
 from . import engine, storage
 
 logger = logging.getLogger(__name__)
@@ -11,40 +10,8 @@ logger = logging.getLogger(__name__)
 from . import newspaper_bp
 
 
-def newspaper_login_required(f):
-    """Mirror MyCommandCenter session/token authentication without importing app.py."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        api_key = (
-            request.args.get("key")
-            or request.args.get("token")
-            or request.args.get("api_key")
-            or request.headers.get("X-API-Key")
-        )
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            api_key = auth_header.split(" ", 1)[1].strip()
-
-        app_password = os.getenv("APP_PASSWORD", "admin")
-        flask_secret = os.getenv("FLASK_SECRET_KEY") or current_app.secret_key
-        if api_key and (api_key == app_password or (flask_secret and api_key == flask_secret)):
-            session["logged_in"] = True
-            return f(*args, **kwargs)
-
-        if not session.get("logged_in"):
-            if request.is_json or "/api/" in request.path:
-                return jsonify({
-                    "error": "Unauthorized",
-                    "message": "Authentication required. Pass session cookie or ?key=APP_PASSWORD",
-                }), 401
-            return redirect(url_for("login", next=request.url))
-        return f(*args, **kwargs)
-
-    return decorated
-
-
 @newspaper_bp.route("/")
-@newspaper_login_required
+@login_required
 def index():
     settings = storage.load_editorial_settings()
     return render_template(
@@ -55,7 +22,7 @@ def index():
 
 
 @newspaper_bp.route("/api/edition", methods=["GET"])
-@newspaper_login_required
+@login_required
 def get_edition():
     date_param = (request.args.get("date") or "").strip()
     refresh = request.args.get("refresh", "").lower() in ("1", "true", "yes")
@@ -123,7 +90,7 @@ def get_edition():
 
 
 @newspaper_bp.route("/api/edition/archive", methods=["POST"])
-@newspaper_login_required
+@login_required
 def archive_edition():
     try:
         data = request.get_json() or {}
@@ -140,7 +107,7 @@ def archive_edition():
 
 
 @newspaper_bp.route("/api/archive", methods=["GET"])
-@newspaper_login_required
+@login_required
 def get_archive():
     try:
         clips = storage.get_clips()
@@ -152,7 +119,7 @@ def get_archive():
 
 
 @newspaper_bp.route("/api/clips", methods=["POST"])
-@newspaper_login_required
+@login_required
 def create_clip():
     try:
         data = request.get_json()
@@ -166,7 +133,7 @@ def create_clip():
 
 
 @newspaper_bp.route("/api/clips/<clip_id>", methods=["PUT"])
-@newspaper_login_required
+@login_required
 def update_clip_route(clip_id):
     try:
         data = request.get_json() or {}
@@ -180,7 +147,7 @@ def update_clip_route(clip_id):
 
 
 @newspaper_bp.route("/api/clips/<clip_id>", methods=["DELETE"])
-@newspaper_login_required
+@login_required
 def delete_clip_route(clip_id):
     try:
         deleted = storage.delete_clip(clip_id)
@@ -193,7 +160,7 @@ def delete_clip_route(clip_id):
 
 
 @newspaper_bp.route("/api/feedback", methods=["POST"])
-@newspaper_login_required
+@login_required
 def submit_feedback():
     try:
         data = request.get_json() or {}
@@ -210,7 +177,7 @@ def submit_feedback():
 
 
 @newspaper_bp.route("/api/deep_dive", methods=["POST"])
-@newspaper_login_required
+@login_required
 def create_deep_dive():
     try:
         data = request.get_json() or {}
@@ -225,7 +192,7 @@ def create_deep_dive():
 
 
 @newspaper_bp.route("/api/shuffle_wikipedia", methods=["POST"])
-@newspaper_login_required
+@login_required
 def shuffle_wikipedia():
     try:
         data = request.get_json() or {}
@@ -244,7 +211,7 @@ def shuffle_wikipedia():
 
 
 @newspaper_bp.route("/api/read_later", methods=["GET", "POST", "DELETE"])
-@newspaper_login_required
+@login_required
 def read_later_topics_route():
     if request.method == "GET":
         settings = storage.load_editorial_settings()
@@ -261,7 +228,7 @@ def read_later_topics_route():
 
 
 @newspaper_bp.route("/api/settings", methods=["GET", "POST"])
-@newspaper_login_required
+@login_required
 def editorial_settings():
     if request.method == "GET":
         settings = storage.load_editorial_settings()

@@ -431,6 +431,9 @@ def get_update_log():
 from fitness import fitness_bp
 app.register_blueprint(fitness_bp)
 
+from companion import companion_bp
+app.register_blueprint(companion_bp)
+
 from newspaper import newspaper_bp
 from newspaper import engine as newspaper_engine
 app.register_blueprint(newspaper_bp)

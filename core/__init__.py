@@ -154,7 +154,7 @@ def login_required(f):
             return f(*args, **kwargs)
 
         if not session.get("logged_in"):
-            if request.is_json or request.path.startswith("/api/"):
+            if request.is_json or "/api/" in request.path:
                 return (
                     jsonify(
                         {

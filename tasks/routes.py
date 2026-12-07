@@ -1,59 +1,26 @@
 import logging
-import os
-from functools import wraps
-from flask import current_app, jsonify, redirect, render_template, request, session, url_for
+from flask import jsonify, render_template, request
 
+from core import login_required
 from . import engine, storage, tasks_bp
 
 logger = logging.getLogger(__name__)
 
 
-def tasks_login_required(f):
-    """Mirror MyCommandCenter session/token authentication without importing app.py."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        api_key = (
-            request.args.get("key")
-            or request.args.get("token")
-            or request.args.get("api_key")
-            or request.headers.get("X-API-Key")
-        )
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            api_key = auth_header.split(" ", 1)[1].strip()
-
-        app_password = os.getenv("APP_PASSWORD", "admin")
-        flask_secret = os.getenv("FLASK_SECRET_KEY") or current_app.secret_key
-        if api_key and (api_key == app_password or (flask_secret and api_key == flask_secret)):
-            session["logged_in"] = True
-            return f(*args, **kwargs)
-
-        if not session.get("logged_in"):
-            if request.is_json or "/api/" in request.path:
-                return jsonify({
-                    "error": "Unauthorized",
-                    "message": "Authentication required. Pass session cookie or ?key=APP_PASSWORD",
-                }), 401
-            return redirect(url_for("login", next=request.url))
-        return f(*args, **kwargs)
-
-    return decorated
-
-
 @tasks_bp.route("/")
-@tasks_login_required
+@login_required
 def index():
     return render_template("tasks/index.html")
 
 
 @tasks_bp.route("/api/state", methods=["GET"])
-@tasks_login_required
+@login_required
 def api_state():
     return jsonify(engine.get_full_state())
 
 
 @tasks_bp.route("/api/tasks", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_create_task():
     payload = request.get_json(silent=True) or {}
     try:
@@ -67,7 +34,7 @@ def api_create_task():
 
 
 @tasks_bp.route("/api/tasks/reorder", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_reorder_tasks():
     payload = request.get_json(silent=True) or {}
     ordered_ids = payload.get("ordered_ids")
@@ -92,7 +59,7 @@ def api_reorder_tasks():
 
 
 @tasks_bp.route("/api/tasks/<task_id>", methods=["PUT"])
-@tasks_login_required
+@login_required
 def api_update_task(task_id):
     payload = request.get_json(silent=True) or {}
     try:
@@ -108,7 +75,7 @@ def api_update_task(task_id):
 
 
 @tasks_bp.route("/api/tasks/<task_id>", methods=["DELETE"])
-@tasks_login_required
+@login_required
 def api_delete_task(task_id):
     ok = engine.delete_task(task_id)
     if not ok:
@@ -117,7 +84,7 @@ def api_delete_task(task_id):
 
 
 @tasks_bp.route("/api/tasks/<task_id>/complete", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_complete_task(task_id):
     payload = request.get_json(silent=True) or {}
     try:
@@ -131,7 +98,7 @@ def api_complete_task(task_id):
 
 
 @tasks_bp.route("/api/tasks/<task_id>/dismiss", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_dismiss_task(task_id):
     payload = request.get_json(silent=True) or {}
     undo = bool(payload.get("undo", False))
@@ -142,7 +109,7 @@ def api_dismiss_task(task_id):
 
 
 @tasks_bp.route("/api/tasks/<task_id>/subtasks/<subtask_id>/toggle", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_toggle_subtask(task_id, subtask_id):
     task = engine.toggle_subtask(task_id, subtask_id)
     if not task:
@@ -151,7 +118,7 @@ def api_toggle_subtask(task_id, subtask_id):
 
 
 @tasks_bp.route("/api/tasks/<task_id>/push", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_push_task(task_id):
     payload = request.get_json(silent=True) or {}
     target = str(payload.get("target") or "").strip()
@@ -167,7 +134,7 @@ def api_push_task(task_id):
 
 
 @tasks_bp.route("/api/projects", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_create_project():
     payload = request.get_json(silent=True) or {}
     try:
@@ -178,7 +145,7 @@ def api_create_project():
 
 
 @tasks_bp.route("/api/projects/<project_id>", methods=["PUT"])
-@tasks_login_required
+@login_required
 def api_update_project(project_id):
     payload = request.get_json(silent=True) or {}
     proj = engine.update_project(project_id, payload)
@@ -188,7 +155,7 @@ def api_update_project(project_id):
 
 
 @tasks_bp.route("/api/projects/<project_id>", methods=["DELETE"])
-@tasks_login_required
+@login_required
 def api_delete_project(project_id):
     ok = engine.delete_project(project_id)
     if not ok:
@@ -197,19 +164,19 @@ def api_delete_project(project_id):
 
 
 @tasks_bp.route("/api/stats", methods=["GET"])
-@tasks_login_required
+@login_required
 def api_stats():
     return jsonify(engine.compute_stats())
 
 
 @tasks_bp.route("/api/weekend-planner", methods=["GET"])
-@tasks_login_required
+@login_required
 def api_weekend_planner():
     return jsonify(engine.get_weekend_planner_data())
 
 
 @tasks_bp.route("/api/weekend-planner/apply", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_weekend_planner_apply():
     payload = request.get_json(silent=True) or {}
     assignments = payload.get("assignments") or {}
@@ -224,7 +191,7 @@ def api_weekend_planner_apply():
 
 
 @tasks_bp.route("/api/week-planner/apply", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_week_planner_apply():
     payload = request.get_json(silent=True) or {}
     items = payload.get("items") or []
@@ -235,13 +202,13 @@ def api_week_planner_apply():
 
 
 @tasks_bp.route("/api/week-review", methods=["GET"])
-@tasks_login_required
+@login_required
 def api_week_review():
     return jsonify(engine.get_week_review_data())
 
 
 @tasks_bp.route("/api/ai/suggest-task", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_ai_suggest_task():
     payload = request.get_json(silent=True) or {}
     title = str(payload.get("title") or "").strip()
@@ -258,19 +225,19 @@ def api_ai_suggest_task():
 
 
 @tasks_bp.route("/api/ai/suggest-weekend", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_ai_suggest_weekend():
     return jsonify(engine.ai_suggest_weekend_plan())
 
 
 @tasks_bp.route("/api/ai/suggest-week", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_ai_suggest_week():
     return jsonify(engine.ai_suggest_week_plan())
 
 
 @tasks_bp.route("/api/settings", methods=["PUT"])
-@tasks_login_required
+@login_required
 def api_update_settings():
     payload = request.get_json(silent=True) or {}
     saved = storage.save_settings(payload)
@@ -278,13 +245,13 @@ def api_update_settings():
 
 
 @tasks_bp.route("/api/seed-samples", methods=["POST"])
-@tasks_login_required
+@login_required
 def api_seed_samples():
     added = engine.seed_starter_tasks()
     return jsonify({"added": added, "state": engine.get_full_state()})
 
 
 @tasks_bp.route("/api/backup", methods=["GET"])
-@tasks_login_required
+@login_required
 def api_backup():
     return jsonify(storage.export_backup())
