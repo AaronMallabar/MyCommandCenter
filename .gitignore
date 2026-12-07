@@ -27,6 +27,7 @@ ai_insights_cache.json
 cookies.txt
 garmin_cache/
 data/
+.agent/skills/oracle-ssh/
 
 # IDEs
 .vscode/
