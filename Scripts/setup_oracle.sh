@@ -1,9 +1,9 @@
 #!/bin/bash
 # Ensure standard paths are available
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-# Setup script for MyGarminDash on Oracle Linux (Ubuntu)
+# Setup script for MyCommandCenter on Oracle Linux (Ubuntu)
 
-echo "🚀 Starting MyGarminDash Setup..."
+echo "🚀 Starting MyCommandCenter Setup..."
 
 # 1. Update system
 sudo apt update && sudo apt upgrade -y
@@ -20,19 +20,19 @@ pip install gunicorn
 
 # 4. Setup Service & Sudoers Permission for Self-Update
 echo "⚙️ Configuring Systemd Service..."
-sudo cp garmin.service /etc/systemd/system/garmin.service
+sudo cp commandcenter.service /etc/systemd/system/commandcenter.service
 sudo systemctl daemon-reload
-sudo systemctl enable garmin.service
+sudo systemctl enable commandcenter.service
 
-echo "ubuntu ALL=(ALL) NOPASSWD: /bin/systemctl restart garmin.service, /usr/bin/systemctl restart garmin.service" | sudo tee /etc/sudoers.d/garmin_update
-sudo chmod 0440 /etc/sudoers.d/garmin_update
+echo "ubuntu ALL=(ALL) NOPASSWD: /bin/systemctl restart commandcenter.service, /usr/bin/systemctl restart commandcenter.service" | sudo tee /etc/sudoers.d/commandcenter_update
+sudo chmod 0440 /etc/sudoers.d/commandcenter_update
 
 # 5. Setup Nginx
 echo "🌐 Configuring Nginx..."
-sudo cp nginx.conf /etc/nginx/sites-available/mygarmindash
-sudo ln -s /etc/nginx/sites-available/mygarmindash /etc/nginx/sites-enabled/
+sudo cp nginx.conf /etc/nginx/sites-available/mycommandcenter
+sudo ln -s /etc/nginx/sites-available/mycommandcenter /etc/nginx/sites-enabled/
 sudo rm /etc/nginx/sites-enabled/default
 sudo nginx -t && sudo systemctl restart nginx
 
-echo "✅ Setup complete! Use 'sudo systemctl start garmin.service' to launch."
+echo "✅ Setup complete! Use 'sudo systemctl start commandcenter.service' to launch."
 echo "💡 Remember to create your .env file with your GARMIN and AI keys."

@@ -12,7 +12,7 @@ from . import newspaper_bp
 
 
 def newspaper_login_required(f):
-    """Mirror MyGarminDash session/token authentication without importing app.py."""
+    """Mirror MyCommandCenter session/token authentication without importing app.py."""
     @wraps(f)
     def decorated(*args, **kwargs):
         api_key = (

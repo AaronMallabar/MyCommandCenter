@@ -19,4 +19,4 @@ errorlog = '-'
 loglevel = 'info'
 
 # Process Naming
-proc_name = 'mygarmindash'
+proc_name = 'mycommandcenter'

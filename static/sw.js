@@ -1,5 +1,5 @@
-// Service Worker for GarminDash PWA
-const CACHE_NAME = 'garmindash-v13';
+// Service Worker for MyCommandCenter PWA
+const CACHE_NAME = 'commandcenter-v14';
 const STATIC_ASSETS = [
   '/',
   '/static/style.css',

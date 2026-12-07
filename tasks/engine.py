@@ -1941,7 +1941,7 @@ def fetch_weekend_weather():
         "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FNew_York&forecast_days=7"
     )
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "MyGarminDash-Tasks/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "MyCommandCenter-Tasks/1.0"})
         with urllib.request.urlopen(req, timeout=6) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         daily = raw.get("daily") or {}

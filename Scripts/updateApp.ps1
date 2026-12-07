@@ -1,4 +1,4 @@
-# MyGarminDash Windows Update Script
+# MyCommandCenter Windows Update Script
 
 Write-Host "Checking for updates..." -ForegroundColor Cyan
 
@@ -18,6 +18,7 @@ if ($LOCAL -ne $REMOTE) {
     git pull
     
     Remove-Item -Path "garmin_cache\activity_details\*.json" -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path "data\weather_cache.json" -Force -ErrorAction SilentlyContinue
     Remove-Item -Path "garmin_cache\weather_cache.json" -Force -ErrorAction SilentlyContinue
     Write-Host "Update complete. Please restart your python app.py to see changes." -ForegroundColor Yellow
     

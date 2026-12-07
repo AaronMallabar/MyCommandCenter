@@ -515,7 +515,7 @@ def _load_latest_garmin_snapshot():
 def _reverse_geocode(lat, lon):
     try:
         url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&zoom=10"
-        data = _http_get_json(url, timeout=6, extra_headers={"User-Agent": "MyGarminDash-DailyDispatch/1.0"})
+        data = _http_get_json(url, timeout=6, extra_headers={"User-Agent": "MyCommandCenter-DailyDispatch/1.0"})
         addr = data.get("address") or {}
         city = addr.get("city") or addr.get("town") or addr.get("village") or addr.get("county") or ""
         state = addr.get("state") or ""
@@ -593,7 +593,7 @@ def fetch_random_wikipedia_articles(count=3):
         data = _http_get_json(
             "https://en.wikipedia.org/api/rest_v1/page/random/summary",
             timeout=6,
-            extra_headers={"User-Agent": "MyGarminDash-DailyDispatch/1.0"},
+            extra_headers={"User-Agent": "MyCommandCenter-DailyDispatch/1.0"},
         )
         title = data.get("title") or ""
         extract = data.get("extract") or ""
@@ -636,7 +636,7 @@ def fetch_wikipedia_curiosity(today_date):
 
     def _fetch_featured():
         url = f"https://en.wikipedia.org/api/rest_v1/feed/featured/{yyyy}/{mm}/{dd}"
-        data = _http_get_json(url, timeout=8, extra_headers={"User-Agent": "MyGarminDash-DailyDispatch/1.0"})
+        data = _http_get_json(url, timeout=8, extra_headers={"User-Agent": "MyCommandCenter-DailyDispatch/1.0"})
         tfa = data.get("tfa")
         if isinstance(tfa, dict) and tfa.get("title"):
             result["featured_article"] = {
@@ -1481,7 +1481,7 @@ IMPORTANT: NEVER link to paywalled/subscription sites (no nytimes.com, wsj.com, 
                 w = _http_get_json(
                     f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}",
                     timeout=6,
-                    extra_headers={"User-Agent": "MyGarminDash-DailyDispatch/1.0"},
+                    extra_headers={"User-Agent": "MyCommandCenter-DailyDispatch/1.0"},
                 )
                 dive = {
                     "title": w.get("title") or topic_clean.title(),

@@ -264,6 +264,9 @@ def load_json(path, default):
     return default
 
 def save_json(path, data):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     try:
         data_to_dump = dict(data) if isinstance(data, dict) else (list(data) if isinstance(data, list) else data)
     except Exception:
@@ -602,7 +605,7 @@ def cleanup_stale_activity_caches():
                         os.remove(f)
                 except Exception:
                     pass
-        wfile = os.path.join("garmin_cache", "weather_cache.json")
+        wfile = os.path.join("data", "weather_cache.json")
         if os.path.exists(wfile):
             wc = load_json(wfile, {})
             cleaned = {k: v for k, v in wc.items() if isinstance(v, dict) and v.get('v') == 2}
@@ -2008,7 +2011,7 @@ def refresh_cache():
 
             # Clear activity detail caches and weather cache so fresh weather & metrics apply immediately
             try:
-                weather_file = os.path.join(GarminPersistence.BASE_DIR, 'weather_cache.json')
+                weather_file = os.path.join("data", 'weather_cache.json')
                 if os.path.exists(weather_file):
                     os.remove(weather_file)
                 detail_dir = os.path.join(GarminPersistence.BASE_DIR, 'activity_details')
@@ -2109,7 +2112,7 @@ def perform_update():
 @login_required
 def get_update_log():
     """Retrieve output of the last update attempt."""
-    log_file = os.path.join(GarminPersistence.BASE_DIR, "update.log")
+    log_file = os.path.join("data", "update.log")
     if os.path.exists(log_file):
         try:
             with open(log_file, 'r', encoding='utf-8', errors='ignore') as f:
@@ -5378,7 +5381,7 @@ def get_activity_weather(lat, lon, start_time_str, fallback_temp_c=None, duratio
     Fetch weather and wind conditions for an activity using Open-Meteo API.
     Uses timezone=auto so hourly timestamps match the activity's local timezone (e.g. America/New_York)
     rather than default UTC. Samples the midpoint of the activity window for accurate representative conditions.
-    Caches result to garmin_cache/weather_cache.json for instant snappiness.
+    Caches result to data/weather_cache.json for instant snappiness.
     """
     if not lat or not lon or not start_time_str:
         if fallback_temp_c is not None:
@@ -5391,7 +5394,7 @@ def get_activity_weather(lat, lon, start_time_str, fallback_temp_c=None, duratio
             }
         return None
 
-    cache_path = os.path.join(GarminPersistence.BASE_DIR, "weather_cache.json")
+    cache_path = os.path.join("data", "weather_cache.json")
     weather_cache = load_json(cache_path, {})
     
     date_part = start_time_str[:10]
@@ -5425,7 +5428,7 @@ def get_activity_weather(lat, lon, start_time_str, fallback_temp_c=None, duratio
             f"&hourly=temperature_2m,wind_speed_10m,wind_direction_10m"
             f"&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto"
         )
-        req = urllib.request.Request(url, headers={'User-Agent': 'MyGarminDash/1.0'})
+        req = urllib.request.Request(url, headers={'User-Agent': 'MyCommandCenter/1.0'})
         payload = None
         try:
             with urllib.request.urlopen(req, timeout=3.5) as response:
@@ -5438,7 +5441,7 @@ def get_activity_weather(lat, lon, start_time_str, fallback_temp_c=None, duratio
                 f"&hourly=temperature_2m,wind_speed_10m,wind_direction_10m"
                 f"&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto"
             )
-            req_fb = urllib.request.Request(url_fb, headers={'User-Agent': 'MyGarminDash/1.0'})
+            req_fb = urllib.request.Request(url_fb, headers={'User-Agent': 'MyCommandCenter/1.0'})
             with urllib.request.urlopen(req_fb, timeout=3.5) as response:
                 payload = json.loads(response.read().decode())
 

@@ -4,7 +4,7 @@ This guide explains how to set up the `sync_tokens.py` script on your "always-on
 
 ## 1. Files to Transfer from PC to Pi
 
-Copy these files/folders from `c:\Users\Aaron\Documents\GitHub\MyGarminDash` to a folder on your Pi (e.g., `/home/pi/MyGarminDash/`):
+Copy these files/folders from `c:\Users\Aaron\Documents\GitHub\MyCommandCenter` to a folder on your Pi (e.g., `/home/pi/MyCommandCenter/`):
 
 - **`sync_tokens.py`** (The main script)
 - **`.env`** (Your configuration and credentials)
@@ -20,8 +20,8 @@ Run these commands in the Pi terminal:
 pip3 install garminconnect python-dotenv
 
 # 2. Fix SSH key permissions (Linux is strict!)
-# Replace /home/pi/MyGarminDash with the actual path on your Pi
-chmod 600 /home/pi/MyGarminDash/ssh-key-2026-02-16.key
+# Replace /home/pi/MyCommandCenter with the actual path on your Pi
+chmod 600 /home/pi/MyCommandCenter/ssh-key-2026-02-16.key
 ```
 
 ## 3. Configuration Update
@@ -30,7 +30,7 @@ Open the `.env` file **on the Pi** and update the `ORACLE_SSH_KEY` path:
 
 ```bash
 # Example change for the Pi:
-ORACLE_SSH_KEY=/home/pi/MyGarminDash/ssh-key-2026-02-16.key
+ORACLE_SSH_KEY=/home/pi/MyCommandCenter/ssh-key-2026-02-16.key
 ```
 
 ## 4. Run the Script
@@ -48,4 +48,4 @@ Before starting the Pi script, ensure your **Oracle Server** has been updated wi
 ---
 **Tip:** You can set this up as a "Cron Job" on the Pi to run automatically every 4 hours:
 1. Type `crontab -e`
-2. Add this line: `0 */4 * * * /usr/bin/python3 /home/pi/MyGarminDash/sync_tokens.py >> /home/pi/MyGarminDash/sync.log 2>&1`
+2. Add this line: `0 */4 * * * /usr/bin/python3 /home/pi/MyCommandCenter/sync_tokens.py >> /home/pi/MyCommandCenter/sync.log 2>&1`

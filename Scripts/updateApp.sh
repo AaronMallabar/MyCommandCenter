@@ -7,8 +7,8 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 APP_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$APP_DIR" || exit 1
 
-LOG_FILE="$APP_DIR/garmin_cache/update.log"
-mkdir -p "$APP_DIR/garmin_cache"
+LOG_FILE="$APP_DIR/data/update.log"
+mkdir -p "$APP_DIR/data"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 echo "=========================================="
@@ -38,15 +38,16 @@ if [ "$LOCAL" != "$REMOTE" ] || [ "$1" == "--force" ]; then
 
     echo "Clearing legacy activity and weather caches..."
     rm -rf "$APP_DIR/garmin_cache/activity_details" 2>/dev/null || true
+    rm -f "$APP_DIR/data/weather_cache.json" 2>/dev/null || true
     rm -f "$APP_DIR/garmin_cache/weather_cache.json" 2>/dev/null || true
     echo "Restarting service..."
     sleep 2
 
     # Try passwordless sudo restart first
-    if sudo -n systemctl restart garmin.service 2>/dev/null; then
-        echo "✅ garmin.service restarted via sudo."
-    elif systemctl restart garmin.service 2>/dev/null; then
-        echo "✅ garmin.service restarted directly."
+    if sudo -n systemctl restart commandcenter.service 2>/dev/null; then
+        echo "✅ commandcenter.service restarted via sudo."
+    elif systemctl restart commandcenter.service 2>/dev/null; then
+        echo "✅ commandcenter.service restarted directly."
     else
         echo "⚠️ Sudo password required for systemctl restart. Triggering worker reload via process signal..."
         # If systemd has Restart=always, killing gunicorn will trigger systemd to auto-restart the fresh code
