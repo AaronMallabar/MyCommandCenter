@@ -10,37 +10,49 @@ flowchart TB
     Nginx -->|HTTP :5000| Gunicorn["Gunicorn (commandcenter.service)\napp:app"]
 
     subgraph Flask["Flask Application"]
-        Core["app.py\nAuth, Home Hub, Updates, Garmin API & Dashboard (68 routes)"]
+        App["app.py\nAuth, Home Hub, Settings, Warmup & Updates"]
+        Core["core/\nShared Helpers (auth, JSON, Gemini, timezone)"]
+        Fitness["fitness/ Blueprint\nFitness, Garmin Sync, Nutrition, Companion & PBs"]
         News["newspaper/ Blueprint\nDaily Dispatch (12 routes)"]
         Tasks["tasks/ Blueprint\nTasks & Habits (24 routes)"]
-        Comp["companion.py & pb_parser.py\nAI Companion & Personal Bests"]
     end
 
-    Gunicorn --> Core
-    Core --> News
-    Core --> Tasks
-    Core --> Comp
+    Gunicorn --> App
+    App --> Core
+    App --> Fitness
+    App --> News
+    App --> Tasks
+    Fitness --> Core
 
     subgraph Storage["Local Storage & Caches"]
         GarminCache["garmin_cache/\nGarmin metrics & activity_details/"]
         DataDir["data/\nupdate.log & weather_cache.json"]
     end
 
-    Core --> GarminCache
-    Core --> DataDir
-    Core -->|Sync| GarminAPI["Garmin Connect"]
-    Core -->|AI| Gemini["Google Gemini API"]
-    Core -->|Weather| OpenMeteo["Open-Meteo API"]
+    App --> DataDir
+    Fitness --> GarminCache
+    Fitness --> DataDir
+    Fitness -->|Sync| GarminAPI["Garmin Connect"]
+    Fitness -->|AI| Gemini["Google Gemini API"]
+    Fitness -->|Weather| OpenMeteo["Open-Meteo API"]
 ```
 
 ## Folder Structure
 
 ```text
 MyCommandCenter/
-├── app.py                     # Main Flask entrypoint, auth, home hub, updates, & Garmin routes
-├── companion.py               # AI Companion logic
-├── pb_parser.py               # Personal bests parser
+├── app.py                     # Slim Flask entrypoint: auth, home hub, settings, warmup, updates, & blueprint registration
 ├── muscle_mapping.json        # Muscle group mapping data
+│
+├── core/                      # Shared core helpers (avoids circular imports across blueprints)
+│   └── __init__.py            # login_required, load_json/save_json, Gemini helper, settings, EST/get_today
+│
+├── fitness/                   # Fitness, Health, Nutrition & Companion module (Flask Blueprint, url_prefix="")
+│   ├── __init__.py            # fitness_bp blueprint definition
+│   ├── routes.py              # Fitness dashboard, Garmin stats/history, analytics, nutrition, companion & PB routes
+│   ├── garmin_client.py       # GarminPersistence, GarminSyncManager, PolylineCache, warmup & background fetchers
+│   ├── companion.py           # AI Companion logic
+│   └── pb_parser.py           # Personal bests parser
 │
 ├── newspaper/                 # Daily Dispatch module (Flask Blueprint)
 │   ├── routes.py              # 12 newspaper routes
