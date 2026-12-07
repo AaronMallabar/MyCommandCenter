@@ -1,44 +1,19 @@
-import os
-import subprocess
 import logging
+import os
 import re
-from google import genai
-import json
-import traceback
-import urllib.request
-import glob
-from flask import Flask, render_template, jsonify, request, session, redirect, url_for
-from functools import wraps
-from garminconnect import Garmin
-from datetime import date, timedelta, datetime, timezone
-from zoneinfo import ZoneInfo
-from dotenv import load_dotenv
+import subprocess
 import threading
 import time
-import random
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import pickle
+
+from dotenv import load_dotenv
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from google import genai
 
 load_dotenv()
 
-# Helper for null-to-zero conversions
-
-from core import (
-    EST, get_today, n, SETTINGS_FILE, DEFAULT_SETTINGS,
-    load_json, save_json, load_settings, save_settings,
-    generate_gemini_content, login_required,
-)
+from core import load_settings, login_required, save_settings
 import fitness.garmin_client as gc
-from fitness.garmin_client import (
-    EXCLUDED_ACTS_FILE, is_cycling_activity, is_running_activity, is_virtual_ride, parse_activity_date,
-    get_garmin_client, garmin_request, get_user_profile_data, get_user_height, get_user_max_hr, get_calorie_data,
-    CACHE_FILE, polyline_lock, PolylineCache, cleanup_stale_activity_caches,
-    GarminPersistence, GarminSyncManager, get_sync_manager,
-    AI_MEMORY_FILE, load_ai_memory, save_ai_memory, poly_cache, group_activities_into_sessions,
-    fetch_lock, AI_CACHE_EXPIRY, save_ai_insights_cache,
-    HEATMAP_CACHE_EXPIRY, HEATMAP_CACHE_EXPIRY_SYNCING, ACT_HEATMAP_CACHE_EXPIRY,
-    server_warmup, poly_fail_counts, background_polyline_fetcher,
-)
+from fitness.garmin_client import save_ai_insights_cache, server_warmup
 def get_git_command():
     """Find the git command, checking common paths as fallback when PATH is minimal."""
     try:
