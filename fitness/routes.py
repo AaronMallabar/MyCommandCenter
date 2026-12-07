@@ -62,22 +62,6 @@ logger = logging.getLogger(__name__)
 food_logs_lock = threading.Lock()
 
 
-_LIVE_MODELS_CACHE = {'timestamp': 0, 'models': None}
-
-BASE_AVAILABLE_MODELS = [
-    {'id': 'gemini-4-hydrogen', 'name': 'Gemini 4 Hydrogen (Recommended)', 'group': 'Recommended / Daily Drivers', 'description': 'Newest Gemini 4 high-efficiency model (free-tier supported) with auto-fallback'},
-    {'id': 'gemini-3.6-flash', 'name': 'Gemini 3.6 Flash', 'group': 'Recommended / Daily Drivers', 'description': 'Fast Gemini 3.6 intelligence (free-tier supported) with auto-fallback'},
-    {'id': 'gemini-3.5-flash', 'name': 'Gemini 3.5 Flash', 'group': 'Recommended / Daily Drivers', 'description': 'Next-gen fast intelligence and analysis with auto-fallback to 2.5 Flash'},
-    {'id': 'gemini-3-flash-preview', 'name': 'Gemini 3 Flash Preview', 'group': 'Recommended / Daily Drivers', 'description': 'Gemini 3 Flash preview endpoint with auto-fallback'},
-    {'id': 'gemini-2.5-flash', 'name': 'Gemini 2.5 Flash', 'group': 'Recommended / Daily Drivers', 'description': 'Reliable balanced performance and high daily free quota'},
-    {'id': 'gemini-2.5-flash-lite', 'name': 'Gemini 2.5 Flash Lite', 'group': 'Recommended / Daily Drivers', 'description': 'Lowest cost & lightweight summaries (highest free-tier quota)'},
-    {'id': 'gemini-3.7-flash', 'name': 'Gemini 3.7 Flash', 'group': 'Reasoning & Pro', 'description': 'Advanced reasoning (limited daily quota on free tier)'},
-    {'id': 'gemini-2.5-pro', 'name': 'Gemini 2.5 Pro', 'group': 'Reasoning & Pro', 'description': 'Deep reasoning for comprehensive training plans'},
-    {'id': 'gemma-3-27b-it', 'name': 'Gemma 3 27B', 'group': 'Reasoning & Pro', 'description': 'High quota, great open-model performance'},
-]
-
-
-
 def compute_ai_metrics_signature(mgr, today_str=None):
     """Build a deterministic fingerprint of today's cached Garmin metrics so AI captions invalidate when metrics change."""
     if not today_str:
