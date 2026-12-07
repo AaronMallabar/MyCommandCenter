@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import glob
 import json
@@ -36,6 +37,7 @@ from .garmin_client import (
     HEATMAP_CACHE_EXPIRY,
     HEATMAP_CACHE_EXPIRY_SYNCING,
     GarminPersistence,
+    GarminSyncManager,
     get_calorie_data,
     get_sync_manager,
     get_user_height,
@@ -985,8 +987,9 @@ def authenticate_food_api():
             api_key = auth_header.strip()
 
     valid_keys = set()
-    if APP_PASSWORD:
-        valid_keys.add(APP_PASSWORD)
+    app_password = os.getenv('APP_PASSWORD', 'admin')
+    if app_password:
+        valid_keys.add(app_password)
     flask_secret = os.getenv('FLASK_SECRET_KEY')
     if flask_secret:
         valid_keys.add(flask_secret)

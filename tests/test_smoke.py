@@ -30,6 +30,8 @@ class SmokeTests(unittest.TestCase):
             "/api/home_summary",
             "/api/settings",
             "/api/companion",
+            "/api/ai_insights",
+            "/api/sync_status",
             "/api/dashboard_bootstrap",
             "/api/nutrition/logs",
             "/api/personal_bests",
