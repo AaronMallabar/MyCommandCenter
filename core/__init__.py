@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import shutil
 import time
 from datetime import datetime
 from functools import wraps
@@ -16,13 +17,79 @@ EST = ZoneInfo("America/New_York")
 # Helper for null-to-zero conversions
 n = lambda x: x if x is not None else 0
 
-# Settings management
-SETTINGS_FILE = "settings.json"
+# Unified Data Directory Layout
+DATA_DIR = "data"
+GARMIN_DATA_DIR = os.path.join(DATA_DIR, "garmin")
+NEWSPAPER_DATA_DIR = os.path.join(DATA_DIR, "newspaper")
+TASKS_DATA_DIR = os.path.join(DATA_DIR, "tasks")
+COMPANION_DATA_DIR = os.path.join(DATA_DIR, "companion")
+
+# Settings & Nutrition Paths
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
+FOOD_LOGS_FILE = os.path.join(DATA_DIR, "food_logs.json")
+CUSTOM_FOODS_FILE = os.path.join(DATA_DIR, "custom_foods.json")
 DEFAULT_SETTINGS = {
     "ai_model": "gemini-4-hydrogen",
     "pb_start_year": 2025,
     "athlete_ftp": 250,
 }
+
+
+def _safe_move_path(src, dst):
+    """Move a file or directory from src to dst only if src exists and dst does not."""
+    if not os.path.exists(src) or os.path.exists(dst):
+        return
+    try:
+        parent = os.path.dirname(dst)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        shutil.move(src, dst)
+        logger.info(f"Migrated {src} -> {dst}")
+    except Exception as e:
+        logger.warning(f"Could not migrate {src} -> {dst}: {e}")
+
+
+def migrate_legacy_data_dirs():
+    """Idempotently migrate legacy garmin_cache/ and root JSON files into data/."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+
+    # 1. Root-level JSON/cache files -> data/
+    _safe_move_path("settings.json", SETTINGS_FILE)
+    _safe_move_path("food_logs.json", FOOD_LOGS_FILE)
+    _safe_move_path("custom_foods.json", CUSTOM_FOODS_FILE)
+    _safe_move_path("ai_memory_cache.json", os.path.join(GARMIN_DATA_DIR, "ai_memory_cache.json"))
+    _safe_move_path("polyline_cache.pkl", os.path.join(GARMIN_DATA_DIR, "polyline_cache.pkl"))
+
+    # 2. Legacy garmin_cache/ subdirectories & companion files -> data/*
+    legacy_dir = "garmin_cache"
+    if os.path.isdir(legacy_dir):
+        _safe_move_path(os.path.join(legacy_dir, "newspaper"), NEWSPAPER_DATA_DIR)
+        _safe_move_path(os.path.join(legacy_dir, "tasks"), TASKS_DATA_DIR)
+        _safe_move_path(
+            os.path.join(legacy_dir, "companion_settings.json"),
+            os.path.join(COMPANION_DATA_DIR, "settings.json"),
+        )
+        _safe_move_path(
+            os.path.join(legacy_dir, "companion_ai_cache.json"),
+            os.path.join(COMPANION_DATA_DIR, "ai_cache.json"),
+        )
+
+        # Move remaining Garmin-specific files/dirs into data/garmin/
+        for entry in os.listdir(legacy_dir):
+            src = os.path.join(legacy_dir, entry)
+            dst = os.path.join(GARMIN_DATA_DIR, entry)
+            _safe_move_path(src, dst)
+
+        # Remove garmin_cache/ only if completely empty
+        try:
+            if not os.listdir(legacy_dir):
+                os.rmdir(legacy_dir)
+                logger.info("Removed empty legacy garmin_cache/ directory")
+        except Exception:
+            pass
+
+
+migrate_legacy_data_dirs()
 
 
 def get_today():

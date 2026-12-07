@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from google import genai
 from google.genai import types
 
+from core import GARMIN_DATA_DIR, SETTINGS_FILE
 from . import storage
 
 logger = logging.getLogger(__name__)
@@ -455,7 +456,7 @@ def _load_latest_garmin_snapshot():
         "lon": None,
     }
 
-    insights_path = os.path.join("garmin_cache", "ai_insights.json")
+    insights_path = os.path.join(GARMIN_DATA_DIR, "ai_insights.json")
     if os.path.exists(insights_path):
         try:
             with open(insights_path, "r", encoding="utf-8") as f:
@@ -467,9 +468,9 @@ def _load_latest_garmin_snapshot():
                 snapshot["headline"] = data.get("headline") or data.get("summary")
                 snapshot["recommended_workout"] = data.get("recommended_workout") or data.get("prescription")
         except Exception as e:
-            logger.debug(f"Could not read garmin_cache/ai_insights.json: {e}")
+            logger.debug(f"Could not read {insights_path}: {e}")
 
-    act_files = sorted(glob.glob(os.path.join("garmin_cache", "activities", "*.json")), reverse=True)
+    act_files = sorted(glob.glob(os.path.join(GARMIN_DATA_DIR, "activities", "*.json")), reverse=True)
     latest_act = None
     latest_date = ""
     for fpath in act_files[:3]:
@@ -1065,8 +1066,8 @@ def fetch_all_section_feeds(settings, local_location):
 def _get_preferred_ai_model(settings=None):
     """Read global ai_model from settings.json first, falling back to editorial settings or gemini-4-hydrogen."""
     try:
-        if os.path.exists("settings.json"):
-            with open("settings.json", "r", encoding="utf-8") as f:
+        if os.path.exists(SETTINGS_FILE):
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
                 global_settings = json.load(f)
             if isinstance(global_settings, dict) and global_settings.get("ai_model"):
                 return str(global_settings["ai_model"]).strip()

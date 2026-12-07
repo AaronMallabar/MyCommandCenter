@@ -5,32 +5,50 @@ Personal Command Center built with Flask, integrating Fitness & Health (Garmin C
 ## Architecture Overview
 
 ```mermaid
+%%{init: {'flowchart': {'nodeSpacing': 35, 'rankSpacing': 50, 'curve': 'stepAfter'}}}%%
 flowchart TB
-    User["Browser / PWA"] -->|HTTPS :443| Nginx["Nginx Reverse Proxy\n(mydashboardmallabar.duckdns.org)"]
-    Nginx -->|HTTP :5000| Gunicorn["Gunicorn (commandcenter.service)\napp:app"]
-    Gunicorn --> App
+    User["Browser / PWA"] -->|HTTPS :443| Nginx["Nginx\n(mydashboardmallabar.duckdns.org)"]
+    Nginx -->|HTTP :5000| Gunicorn["Gunicorn\ncommandcenter.service"]
+    Gunicorn --> App["app.py\nAuth · Home Hub · Settings · Updates"]
+    App --> Core["core/\nlogin_required · JSON · Gemini · EST"]
 
-    subgraph AppLayer["Core Shell"]
-        App["app.py\nAuth, Home Hub, Settings, Warmup & Updates"]
-        Core["core/\nShared Helpers (login_required, JSON, Gemini, EST)"]
-        App --> Core
+    Core --> Comp
+    Core --> Fitness
+    Core --> Tasks
+    Core --> News
+
+    subgraph PillarComp[" "]
+        direction TB
+        Comp["companion/\nShared AI Companion"] --> CompExt["External: Google Gemini API"]
+        Comp --> CompStore["Storage: data/companion/"]
+        CompExt ~~~ CompStore
     end
 
-    subgraph Blueprints["Flask Blueprints"]
-        direction LR
-        Comp["companion/\nShared AI Companion\n(routes.py, engine.py)"]
-        Fitness["fitness/\nGarmin, Health, Nutrition & PBs\n(routes.py, garmin_client.py, pb_parser.py)"]
-        News["newspaper/\nDaily Dispatch\n(routes.py, engine.py, storage.py)"]
-        Tasks["tasks/\nTasks & Habits\n(routes.py, engine.py, storage.py)"]
+    subgraph PillarFit[" "]
+        direction TB
+        Fitness["fitness/\nGarmin · Health · Nutrition · PBs"] --> FitExt["External: Garmin Connect\nGoogle Gemini · Open-Meteo"]
+        Fitness --> FitStore["Storage: data/garmin/\ndata/food_logs.json · data/custom_foods.json"]
+        FitExt ~~~ FitStore
     end
 
-    Core --> Blueprints
+    subgraph PillarTasks[" "]
+        direction TB
+        Tasks["tasks/\nTasks & Habits"] --> TaskExt["External: Google Gemini\nOpen-Meteo"]
+        Tasks --> TaskStore["Storage: data/tasks/\n(reads data/garmin/)"]
+        TaskExt ~~~ TaskStore
+    end
 
-    Storage["Local Storage & Caches\ngarmin_cache/ (metrics, newspaper/, tasks/, companion_*)\ndata/ (update.log, weather_cache.json) · food_logs.json · settings.json"]
-    External["External APIs\nGarmin Connect · Google Gemini · Open-Meteo & Nominatim · RSS / Wikipedia / Comics"]
+    subgraph PillarNews[" "]
+        direction TB
+        News["newspaper/\nDaily Dispatch"] --> NewsExt["External: RSS · Wikipedia · Comics\nOpen-Meteo & Nominatim · Gemini"]
+        News --> NewsStore["Storage: data/newspaper/"]
+        NewsExt ~~~ NewsStore
+    end
 
-    Blueprints --> Storage
-    Blueprints --> External
+    style PillarComp fill:none,stroke:none
+    style PillarFit fill:none,stroke:none
+    style PillarTasks fill:none,stroke:none
+    style PillarNews fill:none,stroke:none
 ```
 
 ## Folder Structure
@@ -58,7 +76,7 @@ MyCommandCenter/
 │   ├── __init__.py            # newspaper_bp blueprint definition
 │   ├── routes.py              # Newspaper page & API routes
 │   ├── engine.py              # RSS, Wikipedia, comics, weather, & Gemini editorial synthesis
-│   ├── storage.py             # Persistence helpers (garmin_cache/newspaper/)
+│   ├── storage.py             # Persistence helpers (data/newspaper/)
 │   ├── static/                # Module JS & CSS
 │   └── templates/             # Module HTML templates
 │
@@ -66,7 +84,7 @@ MyCommandCenter/
 │   ├── __init__.py            # tasks_bp blueprint definition
 │   ├── routes.py              # Tasks, habits, & planner routes
 │   ├── engine.py              # Task/habit engine, Garmin auto-completion, & weekend weather
-│   ├── storage.py             # Persistence helpers (garmin_cache/tasks/)
+│   ├── storage.py             # Persistence helpers (data/tasks/)
 │   ├── static/                # Module JS & CSS
 │   └── templates/             # Module HTML templates
 │
@@ -74,9 +92,7 @@ MyCommandCenter/
 ├── static/                    # Core static assets, PWA manifest.json, sw.js, & JS modules
 │   └── js/                    # Dashboard, API, charts, map, health, companion, etc.
 │
-├── data/                      # Runtime app logs & shared caches (gitignored: update.log, weather_cache.json)
-├── garmin_cache/              # Garmin-specific cached metrics & activity_details/ (gitignored)
-├── garmin_tokens_test/        # Garmin token test fixtures
+├── data/                      # Unified local data & caches (gitignored: garmin/, newspaper/, tasks/, companion/, settings, logs)
 │
 ├── Scripts/                   # Deployment & update scripts
 │   ├── updateApp.sh           # Oracle VM auto-update script (restarts commandcenter.service)
@@ -88,8 +104,7 @@ MyCommandCenter/
 ├── nginx.conf                 # Nginx configuration template
 ├── Procfile                   # Process file
 ├── requirements.txt           # Python dependencies
-├── .env.example               # Example environment variables
-└── PI_SETUP.md                # Raspberry Pi Garmin token sync guide
+└── .env.example               # Example environment variables
 ```
 
 ## Server Deployment (Oracle VM)

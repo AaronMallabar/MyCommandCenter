@@ -11,11 +11,11 @@ import time
 
 from garminconnect import Garmin
 
-from core import EST, get_today, load_json, load_settings, n, save_json
+from core import EST, GARMIN_DATA_DIR, get_today, load_json, load_settings, n, save_json
 
 logger = logging.getLogger(__name__)
 
-EXCLUDED_ACTS_FILE = 'garmin_cache/excluded_activities.json'
+EXCLUDED_ACTS_FILE = os.path.join(GARMIN_DATA_DIR, 'excluded_activities.json')
 
 def is_cycling_activity(act):
     """Reliably determine if an activity is cycling-related (road, virtual, mountain, gravel, indoor, etc.)."""
@@ -265,7 +265,7 @@ def get_calorie_data(client, date_str):
 # CACHE SYSTEM
 # ==============================================================================
 
-CACHE_FILE = 'polyline_cache.pkl'
+CACHE_FILE = os.path.join(GARMIN_DATA_DIR, 'polyline_cache.pkl')
 polyline_lock = threading.Lock()
 
 class PolylineCache:
@@ -351,7 +351,7 @@ class PolylineCache:
 def cleanup_stale_activity_caches():
     """Wipe legacy activity detail files and weather cache created prior to the timezone fix."""
     try:
-        detail_dir = os.path.join("garmin_cache", "activity_details")
+        detail_dir = os.path.join(GARMIN_DATA_DIR, "activity_details")
         if os.path.exists(detail_dir):
             for f in glob.glob(os.path.join(detail_dir, "*.json")):
                 try:
@@ -373,7 +373,7 @@ cleanup_stale_activity_caches()
 
 class GarminPersistence:
     """Handles structured JSON storage for Garmin metrics by month with fast in-memory caching."""
-    BASE_DIR = "garmin_cache"
+    BASE_DIR = GARMIN_DATA_DIR
     _month_cache = {}
     _cache_mtimes = {}
     _lock = threading.Lock()
@@ -1009,7 +1009,7 @@ def get_sync_manager():
     return sync_manager
 
 # AI Memory and State Cache
-AI_MEMORY_FILE = 'ai_memory_cache.json'
+AI_MEMORY_FILE = os.path.join(GARMIN_DATA_DIR, 'ai_memory_cache.json')
 
 def load_ai_memory():
     try:

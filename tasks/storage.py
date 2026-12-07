@@ -6,12 +6,14 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from core import TASKS_DATA_DIR
+
 try:
     EST = ZoneInfo("America/New_York")
 except Exception:
     EST = timezone(timedelta(hours=-5))
 
-BASE_DIR = os.path.join("garmin_cache", "tasks")
+BASE_DIR = TASKS_DATA_DIR
 TASKS_FILE = os.path.join(BASE_DIR, "tasks.json")
 PROJECTS_FILE = os.path.join(BASE_DIR, "projects.json")
 COMPLETIONS_FILE = os.path.join(BASE_DIR, "completions.json")

@@ -6,12 +6,14 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from core import NEWSPAPER_DATA_DIR
+
 try:
     EST = ZoneInfo("America/New_York")
 except Exception:
     EST = timezone(timedelta(hours=-5))
 
-BASE_DIR = os.path.join("garmin_cache", "newspaper")
+BASE_DIR = NEWSPAPER_DATA_DIR
 EDITIONS_DIR = os.path.join(BASE_DIR, "editions")
 SETTINGS_FILE = os.path.join(BASE_DIR, "editorial_settings.json")
 CLIPS_FILE = os.path.join(BASE_DIR, "archive_clips.json")

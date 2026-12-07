@@ -53,13 +53,14 @@ WMO_WEATHER_CODES = {
     99: ("Severe Storm", "⛈️"),
 }
 
+from core import FOOD_LOGS_FILE, GARMIN_DATA_DIR, NEWSPAPER_DATA_DIR
+
 _WEATHER_CACHE = {"ts": 0.0, "data": None}
 WEATHER_CACHE_TTL_SEC = 1800
-FOOD_LOGS_FILE = "food_logs.json"
-ACTIVITIES_DIR = os.path.join("garmin_cache", "activities")
-HYDRATION_DIR = os.path.join("garmin_cache", "hydration")
-STEPS_DIR = os.path.join("garmin_cache", "steps")
-STATS_DIR = os.path.join("garmin_cache", "stats")
+ACTIVITIES_DIR = os.path.join(GARMIN_DATA_DIR, "activities")
+HYDRATION_DIR = os.path.join(GARMIN_DATA_DIR, "hydration")
+STEPS_DIR = os.path.join(GARMIN_DATA_DIR, "steps")
+STATS_DIR = os.path.join(GARMIN_DATA_DIR, "stats")
 
 
 def parse_iso_date(val):
@@ -1213,7 +1214,7 @@ def get_cached_weather_cue(today=None):
         cue["saturday"] = w.get("saturday")
         cue["sunday"] = w.get("sunday")
 
-    ed_path = os.path.join("garmin_cache", "newspaper", "editions", f"{today.isoformat()}.json")
+    ed_path = os.path.join(NEWSPAPER_DATA_DIR, "editions", f"{today.isoformat()}.json")
     if os.path.exists(ed_path):
         try:
             with open(ed_path, "r", encoding="utf-8") as f:
@@ -1885,7 +1886,7 @@ def _resolve_location_coords():
     lat = None
     lon = None
     location_name = ""
-    editorial_path = os.path.join("garmin_cache", "newspaper", "editorial_settings.json")
+    editorial_path = os.path.join(NEWSPAPER_DATA_DIR, "editorial_settings.json")
     try:
         if os.path.exists(editorial_path):
             with open(editorial_path, "r", encoding="utf-8") as f:

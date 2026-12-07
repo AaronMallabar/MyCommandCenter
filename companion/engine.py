@@ -9,6 +9,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from core import COMPANION_DATA_DIR, FOOD_LOGS_FILE, GARMIN_DATA_DIR, NEWSPAPER_DATA_DIR
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -16,10 +18,9 @@ try:
 except Exception:
     EST = timezone(timedelta(hours=-5))
 
-SETTINGS_FILE = os.path.join("garmin_cache", "companion_settings.json")
-AI_CACHE_FILE = os.path.join("garmin_cache", "companion_ai_cache.json")
-FOOD_LOGS_FILE = "food_logs.json"
-GARMIN_CACHE_DIR = "garmin_cache"
+SETTINGS_FILE = os.path.join(COMPANION_DATA_DIR, "settings.json")
+AI_CACHE_FILE = os.path.join(COMPANION_DATA_DIR, "ai_cache.json")
+GARMIN_CACHE_DIR = GARMIN_DATA_DIR
 
 VALID_ANIMALS = ("penguin", "fox", "cat", "shiba", "frog")
 VALID_PERSONALITIES = ("cheerleader", "sarcastic", "zen")
@@ -360,7 +361,7 @@ def _load_extra_context(today_str):
     """Load cached weather and Daily Dispatch read-later topics without network calls."""
     weather = None
     read_later = []
-    ed_path = os.path.join(GARMIN_CACHE_DIR, "newspaper", "editions", f"{today_str}.json")
+    ed_path = os.path.join(NEWSPAPER_DATA_DIR, "editions", f"{today_str}.json")
     if os.path.exists(ed_path):
         try:
             with open(ed_path, "r", encoding="utf-8") as f:

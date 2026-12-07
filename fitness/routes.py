@@ -13,7 +13,10 @@ from flask import jsonify, render_template, request, session
 from google import genai
 
 from core import (
+    CUSTOM_FOODS_FILE,
     EST,
+    FOOD_LOGS_FILE,
+    GARMIN_DATA_DIR,
     generate_gemini_content,
     get_today,
     load_json,
@@ -56,8 +59,6 @@ from .garmin_client import (
 logger = logging.getLogger(__name__)
 
 # Nutrition Storage
-FOOD_LOGS_FILE = "food_logs.json"
-CUSTOM_FOODS_FILE = "custom_foods.json"
 food_logs_lock = threading.Lock()
 
 
@@ -2464,7 +2465,7 @@ def compare_analytics_core(period_a, period_b, sport, metric):
     def load_period_acts(period_str):
         acts = []
         if len(period_str) == 7: # YYYY-MM
-            p = os.path.join('garmin_cache', 'activities', f"{period_str}.json")
+            p = os.path.join(GARMIN_DATA_DIR, 'activities', f"{period_str}.json")
             if os.path.exists(p):
                 try:
                     with open(p, 'r', encoding='utf-8') as f:
@@ -2483,7 +2484,7 @@ def compare_analytics_core(period_a, period_b, sport, metric):
                 except Exception as ex:
                     logger.warning(f"Error reading {p}: {ex}")
         elif len(period_str) == 4: # YYYY
-            for p in glob.glob(os.path.join('garmin_cache', 'activities', f"{period_str}-*.json")):
+            for p in glob.glob(os.path.join(GARMIN_DATA_DIR, 'activities', f"{period_str}-*.json")):
                 try:
                     with open(p, 'r', encoding='utf-8') as f:
                         d = json.load(f)
@@ -2686,7 +2687,7 @@ def api_analytics_compare():
 
         # Discover all available monthly activity cache files (capped at current local month in America/New_York)
         current_month_str = get_today().strftime('%Y-%m')
-        cache_pattern = os.path.join('garmin_cache', 'activities', '*.json')
+        cache_pattern = os.path.join(GARMIN_DATA_DIR, 'activities', '*.json')
         files = glob.glob(cache_pattern)
         available_months = []
         for f in files:
@@ -2768,7 +2769,7 @@ def api_analytics_explore():
 
         # Load all cached monthly activity files up to current month
         current_month_str = today.strftime('%Y-%m')
-        files = sorted(glob.glob(os.path.join('garmin_cache', 'activities', '*.json')))
+        files = sorted(glob.glob(os.path.join(GARMIN_DATA_DIR, 'activities', '*.json')))
         all_acts = []
         seen_ids = set()
         for f in files:
@@ -4898,7 +4899,7 @@ def get_activity_details(activity_id):
         try:
             settings = load_settings()
             start_str = activity_info.get('startTimeLocal', '')
-            pts = load_json('garmin_cache/personal_bests_details.json', {})
+            pts = load_json(os.path.join(GARMIN_DATA_DIR, 'personal_bests_details.json'), {})
             aid_str = str(activity_id)
             
             needs_calc = aid_str not in pts
@@ -4929,7 +4930,7 @@ def get_activity_details(activity_id):
                         'is_run': is_run,
                         'is_bike': is_bike
                     }
-                    save_json('garmin_cache/personal_bests_details.json', pts)
+                    save_json(os.path.join(GARMIN_DATA_DIR, 'personal_bests_details.json'), pts)
             
             if aid_str in pts:
                 activity_info['activity_bests'] = pts[aid_str]
@@ -5567,8 +5568,8 @@ def api_personal_bests():
         from collections import defaultdict
         
         excluded_ids = load_json(EXCLUDED_ACTS_FILE, [])
-        pts = load_json('garmin_cache/personal_bests_details.json', {})
-        files = glob.glob('garmin_cache/activities/*.json')
+        pts = load_json(os.path.join(GARMIN_DATA_DIR, 'personal_bests_details.json'), {})
+        files = glob.glob(os.path.join(GARMIN_DATA_DIR, 'activities', '*.json'))
         activities = []
         for f in files:
             for act_list in load_json(f, {}).values():
@@ -5611,7 +5612,7 @@ def api_personal_bests():
                                     'is_run': is_run,
                                     'is_bike': is_bike
                                 }
-                                save_json('garmin_cache/personal_bests_details.json', pts)
+                                save_json(os.path.join(GARMIN_DATA_DIR, 'personal_bests_details.json'), pts)
                         except Exception as err:
                             logger.warning(f"Auto-fetch PB details failed for {aid}: {err}")
             except Exception as ex:
@@ -5750,9 +5751,9 @@ def trigger_pb_sync():
         pb_sync_active = True
         try:
             client = get_garmin_client()
-            pts = load_json('garmin_cache/personal_bests_details.json', {})
+            pts = load_json(os.path.join(GARMIN_DATA_DIR, 'personal_bests_details.json'), {})
             import glob
-            files = glob.glob('garmin_cache/activities/*.json')
+            files = glob.glob(os.path.join(GARMIN_DATA_DIR, 'activities', '*.json'))
             acts = []
             for f in files:
                 for act_list in load_json(f, {}).values():
@@ -5785,7 +5786,7 @@ def trigger_pb_sync():
                         'is_run': is_run,
                         'is_bike': is_bike
                     }
-                    save_json('garmin_cache/personal_bests_details.json', pts)
+                    save_json(os.path.join(GARMIN_DATA_DIR, 'personal_bests_details.json'), pts)
                     time.sleep(1.5)
                 except Exception as e:
                     logger.error(f"Failed PB sync for {aid}: {e}")
