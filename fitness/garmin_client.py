@@ -1197,7 +1197,7 @@ def server_warmup():
             logger.info(f"Server Warmup: Activity heatmap is fresh ({round((now - activity_heatmap_cache['timestamp']) / 3600, 1)}h old). Skipping.")
 
         # Trigger AI Insight Generation in background only if no fresh cache exists
-        from app import generate_insights_logic
+        from fitness.routes import generate_insights_logic
         if ai_insights_cache['data'] and ai_insights_cache['timestamp'] and (now - ai_insights_cache['timestamp'] < AI_CACHE_EXPIRY):
             logger.info(f"Server Warmup: AI Insights cache is fresh ({round((now - ai_insights_cache['timestamp']) / 60)}min old). Skipping.")
         elif not ai_insights_cache['data']:
