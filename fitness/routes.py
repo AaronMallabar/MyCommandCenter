@@ -2007,7 +2007,7 @@ STRENGTH_MUSCLE_MAPPING = {
     'NECK': {'primary': ['Neck'], 'secondary': []},
 }
 
-MUSCLE_MAPPING_FILE = 'muscle_mapping.json'
+MUSCLE_MAPPING_FILE = os.path.join('fitness', 'muscle_mapping.json')
 
 def load_muscle_mapping():
     if os.path.exists(MUSCLE_MAPPING_FILE):

@@ -8,58 +8,29 @@ Personal Command Center built with Flask, integrating Fitness & Health (Garmin C
 flowchart TB
     User["Browser / PWA"] -->|HTTPS :443| Nginx["Nginx Reverse Proxy\n(mydashboardmallabar.duckdns.org)"]
     Nginx -->|HTTP :5000| Gunicorn["Gunicorn (commandcenter.service)\napp:app"]
-
-    subgraph Flask["Flask Application"]
-        App["app.py\nAuth, Home Hub, Settings, Warmup & Updates"]
-        Core["core/\nShared Helpers (login_required, JSON, Gemini, timezone)"]
-        Comp["companion/ Blueprint\nShared AI Companion (routes.py, engine.py)"]
-        Fitness["fitness/ Blueprint\nFitness, Garmin Sync, Nutrition & PBs\n(routes.py, garmin_client.py, pb_parser.py)"]
-        News["newspaper/ Blueprint\nDaily Dispatch\n(routes.py, engine.py, storage.py)"]
-        Tasks["tasks/ Blueprint\nTasks & Habits\n(routes.py, engine.py, storage.py)"]
-    end
-
     Gunicorn --> App
-    App --> Core
-    App --> Comp
-    App --> Fitness
-    App --> News
-    App --> Tasks
-    Comp --> Core
-    Fitness --> Core
-    News --> Core
-    Tasks --> Core
 
-    subgraph Storage["Local Storage & Caches"]
-        GarminCache["garmin_cache/\nGarmin metrics, newspaper/, tasks/ & companion_*"]
-        DataDir["data/\nupdate.log & weather_cache.json"]
-        RootJson["food_logs.json, custom_foods.json,\nsettings.json & muscle_mapping.json"]
+    subgraph AppLayer["Core Shell"]
+        App["app.py\nAuth, Home Hub, Settings, Warmup & Updates"]
+        Core["core/\nShared Helpers (login_required, JSON, Gemini, EST)"]
+        App --> Core
     end
 
-    App --> DataDir
-    Comp --> GarminCache
-    Comp --> RootJson
-    Fitness --> GarminCache
-    Fitness --> DataDir
-    Fitness --> RootJson
-    News --> GarminCache
-    Tasks --> GarminCache
-
-    subgraph External["External APIs"]
-        GarminAPI["Garmin Connect"]
-        Gemini["Google Gemini API"]
-        OpenMeteo["Open-Meteo & Nominatim"]
-        WebFeeds["RSS Feeds, Wikipedia & Comics"]
+    subgraph Blueprints["Flask Blueprints"]
+        direction LR
+        Comp["companion/\nShared AI Companion\n(routes.py, engine.py)"]
+        Fitness["fitness/\nGarmin, Health, Nutrition & PBs\n(routes.py, garmin_client.py, pb_parser.py)"]
+        News["newspaper/\nDaily Dispatch\n(routes.py, engine.py, storage.py)"]
+        Tasks["tasks/\nTasks & Habits\n(routes.py, engine.py, storage.py)"]
     end
 
-    Fitness --> GarminAPI
-    Fitness --> Gemini
-    Fitness --> OpenMeteo
-    Comp --> Gemini
-    News --> Gemini
-    News --> OpenMeteo
-    News --> WebFeeds
-    Tasks --> Gemini
-    Tasks --> OpenMeteo
+    Core --> Blueprints
+
+    Storage["Local Storage & Caches\ngarmin_cache/ (metrics, newspaper/, tasks/, companion_*)\ndata/ (update.log, weather_cache.json) · food_logs.json · settings.json"]
+    External["External APIs\nGarmin Connect · Google Gemini · Open-Meteo & Nominatim · RSS / Wikipedia / Comics"]
+
+    Blueprints --> Storage
+    Blueprints --> External
 ```
 
 ## Folder Structure
@@ -67,7 +38,6 @@ flowchart TB
 ```text
 MyCommandCenter/
 ├── app.py                     # Slim Flask entrypoint: auth, home hub, settings, warmup, updates, & blueprint registration
-├── muscle_mapping.json        # Muscle group mapping data
 │
 ├── core/                      # Shared core helpers (avoids circular imports across blueprints)
 │   └── __init__.py            # login_required, load_json/save_json, Gemini helper, settings, EST/get_today
@@ -81,7 +51,8 @@ MyCommandCenter/
 │   ├── __init__.py            # fitness_bp blueprint definition
 │   ├── routes.py              # Fitness dashboard, Garmin stats/history, analytics, nutrition, & PB routes
 │   ├── garmin_client.py       # GarminPersistence, GarminSyncManager, PolylineCache, warmup & background fetchers
-│   └── pb_parser.py           # Personal bests parser
+│   ├── pb_parser.py           # Personal bests parser
+│   └── muscle_mapping.json    # Muscle group mapping data
 │
 ├── newspaper/                 # Daily Dispatch module (Flask Blueprint, url_prefix="/newspaper")
 │   ├── __init__.py            # newspaper_bp blueprint definition
