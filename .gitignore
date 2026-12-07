@@ -28,6 +28,7 @@ cookies.txt
 garmin_cache/
 data/
 .agent/skills/oracle-ssh/
+.agent/rules/
 
 # IDEs
 .vscode/
