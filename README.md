@@ -94,7 +94,8 @@ MyCommandCenter/
 │
 ├── data/                      # Unified local data & caches (gitignored: garmin/, newspaper/, tasks/, companion/, settings, logs)
 │
-├── Scripts/                   # Deployment & update scripts
+├── Scripts/                   # Deployment, update & backup scripts
+│   ├── backup_to_gdrive.sh    # Daily data/ tarball backup to Google Drive via rclone
 │   ├── updateApp.sh           # Oracle VM auto-update script (restarts commandcenter.service)
 │   ├── updateApp.ps1          # Windows update script
 │   └── setup_oracle.sh        # Initial Oracle VM provisioning script
@@ -120,3 +121,24 @@ MyCommandCenter/
   ```bash
   cd /home/ubuntu/MyCommandCenter && git pull && sudo systemctl restart commandcenter.service
   ```
+
+## Daily Google Drive Backup (`data/`)
+
+[Scripts/backup_to_gdrive.sh](Scripts/backup_to_gdrive.sh) archives `data/` into a timestamped `.tar.gz`, uploads it to `gdrive:MyCommandCenterBackups/`, and prunes remote backups older than 14 days (`RETENTION_DAYS`).
+
+One-time setup on the Oracle VM:
+1. Install `rclone` and configure a Google Drive remote named `gdrive`:
+   ```bash
+   sudo apt-get update && sudo apt-get install -y rclone
+   rclone config
+   ```
+   *(Since the VM is headless, choose `Use auto config? -> n` during `rclone config` and paste the token from `rclone authorize "drive"` run on your local PC.)*
+2. Test a manual backup:
+   ```bash
+   chmod +x /home/ubuntu/MyCommandCenter/Scripts/backup_to_gdrive.sh
+   /bin/bash /home/ubuntu/MyCommandCenter/Scripts/backup_to_gdrive.sh
+   ```
+3. Schedule it daily at 3:15 AM via `crontab -e`:
+   ```cron
+   15 3 * * * /bin/bash /home/ubuntu/MyCommandCenter/Scripts/backup_to_gdrive.sh
+   ```
