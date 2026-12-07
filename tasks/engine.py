@@ -708,6 +708,66 @@ def build_today_summary(hydrated_tasks, completions, settings, today=None):
     daily_goal = int(settings.get("daily_points_goal", 100) or 100)
     active_streak, best_streak = compute_global_streak(completions, today)
 
+    tasks_by_id = {t.get("id"): t for t in hydrated_tasks}
+
+    def _section_points_for_rec(rec_obj):
+        sec_pts = {"habits": 0, "house": 0, "work": 0}
+        if not isinstance(rec_obj, dict):
+            return sec_pts
+        for tid, cnt in (rec_obj.get("counts") or {}).items():
+            c_val = int(cnt or 0)
+            if c_val <= 0:
+                continue
+            t_obj = tasks_by_id.get(tid)
+            if not t_obj:
+                continue
+            sec = t_obj.get("section", "habits")
+            if sec not in sec_pts:
+                continue
+            pts_total = int(t_obj.get("points", 10) or 10)
+            if t_obj.get("schedule_type") == "weekly_target":
+                sec_pts[sec] += c_val * pts_total
+            else:
+                tpd = max(1, int(t_obj.get("times_per_day", 1) or 1))
+                sec_pts[sec] += _points_for_count(pts_total, tpd, c_val)
+        return sec_pts
+
+    today_sec_pts = _section_points_for_rec(today_rec)
+    week_start = today - timedelta(days=today.weekday())
+    week_sec_pts = {"habits": 0, "house": 0, "work": 0}
+    cur_d = week_start
+    while cur_d <= today:
+        d_rec = completions.get(cur_d.isoformat()) if isinstance(completions, dict) else None
+        if d_rec:
+            day_pts = _section_points_for_rec(d_rec)
+            for k in week_sec_pts:
+                week_sec_pts[k] += day_pts[k]
+        cur_d += timedelta(days=1)
+
+    habits_goal = int(settings.get("habits_daily_goal", 50) or 50)
+    life_goal = int(settings.get("life_weekly_goal", 100) or 100)
+    work_goal = int(settings.get("work_weekly_goal", 250) or 250)
+    section_goals = {
+        "habits": {
+            "points": today_sec_pts["habits"],
+            "goal": habits_goal,
+            "pct": min(100, round((today_sec_pts["habits"] / habits_goal) * 100)) if habits_goal else 0,
+            "period": "today",
+        },
+        "house": {
+            "points": week_sec_pts["house"],
+            "goal": life_goal,
+            "pct": min(100, round((week_sec_pts["house"] / life_goal) * 100)) if life_goal else 0,
+            "period": "week",
+        },
+        "work": {
+            "points": week_sec_pts["work"],
+            "goal": work_goal,
+            "pct": min(100, round((week_sec_pts["work"] / work_goal) * 100)) if work_goal else 0,
+            "period": "week",
+        },
+    }
+
     return {
         "date": today_str,
         "done_today": done_today,
@@ -717,6 +777,7 @@ def build_today_summary(hydrated_tasks, completions, settings, today=None):
         "points_today": points_today,
         "daily_goal": daily_goal,
         "points_pct": min(100, round((points_today / daily_goal) * 100)) if daily_goal else 0,
+        "section_goals": section_goals,
         "streak": active_streak,
         "best_streak": best_streak,
         "overdue_count": overdue_count,
@@ -754,9 +815,9 @@ def get_planner_prompts(today=None, settings=None, tasks=None):
     has_week_plan = settings.get("last_week_plan_for") == target_monday
 
     if is_friday:
-        week_label = "Review / Edit Next Week" if has_week_plan else "Plan Next Week"
+        week_label = "Edit Next Week (Work)" if has_week_plan else "Plan Next Week (Work)"
     else:
-        week_label = "Review / Edit Week Plan" if has_week_plan else "Plan My Week"
+        week_label = "Edit Work Week Plan" if has_week_plan else "Plan Work Week"
 
     weekend_label = "Review / Edit Weekend Plan" if has_weekend_plan else "Plan My Weekend"
 

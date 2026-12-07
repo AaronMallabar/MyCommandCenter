@@ -316,6 +316,31 @@ body {
     transition: width 0.45s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+.section-goals-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.sg-item {
+    min-width: 0;
+}
+
+.sg-val-habits { color: #4ade80 !important; }
+.sg-val-house { color: #fbbf24 !important; }
+.sg-val-work { color: #38bdf8 !important; }
+
+.sg-fill-habits { background: linear-gradient(90deg, #10b981, #4ade80); }
+.sg-fill-house { background: linear-gradient(90deg, #d97706, #fbbf24); }
+.sg-fill-work { background: linear-gradient(90deg, #0284c7, #38bdf8); }
+
+@media (max-width: 680px) {
+    .section-goals-grid {
+        grid-template-columns: 1fr;
+        gap: 0.45rem;
+    }
+}
+
 /* Contextual Planner Banner */
 .planner-banner {
     display: flex;
@@ -1963,24 +1988,9 @@ input:focus, select:focus, textarea:focus {
     gap: 0.45rem;
     padding: 0.75rem;
     border-radius: 0.75rem;
-    border: 1px solid rgba(250, 204, 21, 0.28);
-    background: linear-gradient(155deg, rgba(250, 204, 21, 0.13), rgba(30, 41, 59, 0.9));
-    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.26);
-}
-
-.task-card.sticky-note.sticky-p1 {
-    border-color: rgba(248, 113, 113, 0.42);
-    background: linear-gradient(155deg, rgba(248, 113, 113, 0.16), rgba(30, 41, 59, 0.92));
-}
-
-.task-card.sticky-note.sticky-p2 {
-    border-color: rgba(251, 146, 60, 0.38);
-    background: linear-gradient(155deg, rgba(251, 146, 60, 0.14), rgba(30, 41, 59, 0.92));
-}
-
-.task-card.sticky-note.sticky-p4 {
-    border-color: rgba(56, 189, 248, 0.32);
-    background: linear-gradient(155deg, rgba(56, 189, 248, 0.12), rgba(30, 41, 59, 0.92));
+    border: 1px solid var(--border-soft);
+    background: var(--bg-card);
+    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.24);
 }
 
 .sticky-top {

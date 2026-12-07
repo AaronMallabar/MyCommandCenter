@@ -21,6 +21,9 @@ _storage_lock = threading.RLock()
 
 DEFAULT_SETTINGS = {
     "daily_points_goal": 100,
+    "habits_daily_goal": 50,
+    "life_weekly_goal": 100,
+    "work_weekly_goal": 250,
     "weekend_sat_hours": 8.0,
     "weekend_sun_hours": 4.0,
     "work_week_hours": 25.0,
@@ -141,11 +144,17 @@ def save_settings(updates):
     if not isinstance(updates, dict):
         return current
 
-    if "daily_points_goal" in updates:
-        try:
-            current["daily_points_goal"] = max(10, min(1000, int(updates["daily_points_goal"])))
-        except (TypeError, ValueError):
-            pass
+    for int_key, lo, hi in [
+        ("daily_points_goal", 10, 1000),
+        ("habits_daily_goal", 5, 500),
+        ("life_weekly_goal", 10, 1000),
+        ("work_weekly_goal", 10, 2000),
+    ]:
+        if int_key in updates:
+            try:
+                current[int_key] = max(lo, min(hi, int(updates[int_key])))
+            except (TypeError, ValueError):
+                pass
 
     for float_key, lo, hi in [
         ("weekend_sat_hours", 0.5, 16.0),

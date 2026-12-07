@@ -209,15 +209,21 @@
         document.getElementById("hero-fraction").textContent = `${done}/${due}`;
         document.getElementById("hero-streak").textContent = `🔥 ${sum.streak || 0}d`;
         document.getElementById("hero-date-label").textContent = formatDisplayDate(appState.today);
-        const minsLeft = sum.today_minutes_left || 0;
-        document.getElementById("hero-time-left").textContent =
-            minsLeft > 0 ? `⏱ ${formatMinutes(minsLeft)} left` : "✅ Clear";
 
-        const pts = sum.points_today || 0;
-        const goal = sum.daily_goal || 100;
-        const ptsPct = Math.min(100, Math.round((pts / Math.max(1, goal)) * 100));
-        document.getElementById("hero-points-text").textContent = `${pts} / ${goal} pts`;
-        document.getElementById("hero-points-fill").style.width = `${ptsPct}%`;
+        const sg = sum.section_goals || {};
+        const hGoal = sg.habits || { points: 0, goal: 50, pct: 0 };
+        const lGoal = sg.house || { points: 0, goal: 100, pct: 0 };
+        const wGoal = sg.work || { points: 0, goal: 250, pct: 0 };
+
+        const setBar = (key, data) => {
+            const txt = document.getElementById(`sg-${key}-text`);
+            const fill = document.getElementById(`sg-${key}-fill`);
+            if (txt) txt.textContent = `${data.points || 0} / ${data.goal || 0} pts`;
+            if (fill) fill.style.width = `${Math.min(100, data.pct || 0)}%`;
+        };
+        setBar("habits", hGoal);
+        setBar("house", lGoal);
+        setBar("work", wGoal);
     }
 
     function renderPlannerBanner() {
@@ -225,21 +231,21 @@
         const p = appState.planner_prompts || {};
         const showWeekendBtn = p.show_weekend_prompt && activeTab !== "house";
         const showWeekBtn = p.show_week_prompt && activeTab !== "work";
-        const showReviewBtn = p.show_review_prompt && activeTab !== "work";
+        const showReviewBtn = p.show_review_prompt && activeTab === "today";
 
         if (!showWeekendBtn && !showWeekBtn && !showReviewBtn) {
             slot.innerHTML = "";
             return;
         }
-        const weekBtnLabel = escapeHtml(p.week_planner_label || "Plan My Week");
+        const weekBtnLabel = escapeHtml(p.week_planner_label || "Plan Work Week");
         const weekendBtnLabel = escapeHtml(p.weekend_planner_label || "Plan My Weekend");
         let msg = "";
         if (p.is_friday) {
-            msg = "<strong>Friday Wrap-Up:</strong> Review what you accomplished this week, plan next week's priorities, or map out weekend chores.";
+            msg = "<strong>Friday Wrap-Up:</strong> Check your Weekly Recap, plan next week's work priorities, or map out weekend chores.";
         } else if (showWeekendBtn) {
             msg = "<strong>Weekend Approaching:</strong> Ready to plan realistic chores around the weekend weather?";
         } else if (showReviewBtn) {
-            msg = "<strong>Weekly Review:</strong> Look back at your wins and tidy up unfinished work before Monday.";
+            msg = "<strong>Weekly Recap:</strong> Look back at your wins across Habits, Life &amp; Chores &amp; Work before Monday.";
         } else {
             msg = "<strong>Work Week Planning:</strong> Review priorities, check time estimates, and push overflow to Backlog.";
         }
@@ -248,7 +254,7 @@
             <div class="planner-banner">
                 <div class="planner-banner-text">${msg}</div>
                 <div class="planner-banner-actions">
-                    ${showReviewBtn ? `<button type="button" class="cta-planner-btn" onclick="openWeekReview()">🧾 Review Week</button>` : ""}
+                    ${showReviewBtn ? `<button type="button" class="cta-planner-btn" onclick="openWeekReview()">📊 Weekly Recap</button>` : ""}
                     ${showWeekBtn ? `<button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">${p.has_week_plan ? "✏️" : "📅"} ${weekBtnLabel}</button>` : ""}
                     ${showWeekendBtn ? `<button type="button" class="cta-planner-btn" onclick="openWeekendPlanner()">${p.has_weekend_plan ? "✏️" : "☀️"} ${weekendBtnLabel}</button>` : ""}
                 </div>
@@ -491,6 +497,14 @@
             .sort((a, b) => (a.priority || 3) - (b.priority || 3));
 
         let html = "";
+        const prompts = appState.planner_prompts || {};
+        if (!prompts.show_review_prompt) {
+            html += `
+                <div class="section-toolbar" style="justify-content:flex-end;margin-bottom:0.55rem;">
+                    <button type="button" class="filter-pill" onclick="openWeekReview()" title="See your completed Habits, House chores &amp; Work this week">📊 Weekly Recap</button>
+                </div>
+            `;
+        }
 
         if (pending.length === 0 && (completed.length > 0 || dismissed.length > 0)) {
             html += `
@@ -526,7 +540,7 @@
             house.sort((a, b) => (a.sort_order ?? 1000) - (b.sort_order ?? 1000));
             html += `
                 <div class="group-header">
-                    <div class="group-title"><span>🏡</span> House &amp; Personal</div>
+                    <div class="group-title"><span>🏡</span> Life &amp; Chores</div>
                     <div class="group-count">${house.length} planned/due</div>
                 </div>
                 <div class="task-list" data-drop-zone="today-house">${house.map((t) => renderTaskCard(t, { allowNotToday: true, draggable: true })).join("")}</div>
@@ -679,7 +693,7 @@
             .filter((t) => !t.completed_today)
             .reduce((acc, t) => acc + Number(t.estimated_minutes || 0), 0);
         const backlogMins = backlogTasks.reduce((acc, t) => acc + Number(t.estimated_minutes || 0), 0);
-        const weekPlannerLabel = escapeHtml(prompts.week_planner_label || "Plan My Week");
+        const weekPlannerLabel = escapeHtml(prompts.week_planner_label || "Plan Work Week");
 
         let html = `
             <div class="section-toolbar">
@@ -694,8 +708,7 @@
                     </button>
                 </div>
                 <div class="filter-pills">
-                    <button type="button" class="cta-planner-btn" onclick="openWeekReview()">🧾 Review Week</button>
-                    <button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">📅 ${weekPlannerLabel}</button>
+                    <button type="button" class="cta-planner-btn" onclick="openWeekPlanner()">${prompts.has_week_plan ? "✏️" : "📅"} ${weekPlannerLabel}</button>
                 </div>
             </div>
         `;
@@ -1106,7 +1119,7 @@
                 <h3>Completions by Section (Last 7d / 30d)</h3>
                 <div class="filter-pills">
                     <span class="badge">🔁 Habits: ${st.section_7d.habits} / ${st.section_30d.habits}</span>
-                    <span class="badge">🏡 House: ${st.section_7d.house} / ${st.section_30d.house}</span>
+                    <span class="badge">🏡 Life &amp; Chores: ${st.section_7d.house} / ${st.section_30d.house}</span>
                     <span class="badge">💼 Work: ${st.section_7d.work} / ${st.section_30d.work}</span>
                 </div>
             </div>
@@ -2149,10 +2162,12 @@
     // Settings Modal
     window.openSettingsModal = function () {
         const s = (appState && appState.settings) || {};
-        document.getElementById("sf-goal").value = s.daily_points_goal || 100;
+        document.getElementById("sf-habits-goal").value = s.habits_daily_goal || 50;
+        document.getElementById("sf-life-goal").value = s.life_weekly_goal || 100;
+        document.getElementById("sf-work-goal").value = s.work_weekly_goal || 250;
         document.getElementById("sf-work-hours").value = s.work_week_hours || 25;
-        document.getElementById("sf-sat-hours").value = s.weekend_sat_hours || 3;
-        document.getElementById("sf-sun-hours").value = s.weekend_sun_hours || 2;
+        document.getElementById("sf-sat-hours").value = s.weekend_sat_hours || 8;
+        document.getElementById("sf-sun-hours").value = s.weekend_sun_hours || 4;
         document.getElementById("sf-sound").checked = s.sound_enabled !== false;
         document.getElementById("sf-weekday-chores").checked = !!s.show_weekday_house_chores;
         document.getElementById("settings-modal").classList.remove("hidden");
@@ -2161,10 +2176,12 @@
     window.saveSettingsForm = async function (ev) {
         ev.preventDefault();
         const payload = {
-            daily_points_goal: Number(document.getElementById("sf-goal").value || 100),
+            habits_daily_goal: Number(document.getElementById("sf-habits-goal").value || 50),
+            life_weekly_goal: Number(document.getElementById("sf-life-goal").value || 100),
+            work_weekly_goal: Number(document.getElementById("sf-work-goal").value || 250),
             work_week_hours: Number(document.getElementById("sf-work-hours").value || 25),
-            weekend_sat_hours: Number(document.getElementById("sf-sat-hours").value || 3),
-            weekend_sun_hours: Number(document.getElementById("sf-sun-hours").value || 2),
+            weekend_sat_hours: Number(document.getElementById("sf-sat-hours").value || 8),
+            weekend_sun_hours: Number(document.getElementById("sf-sun-hours").value || 4),
             sound_enabled: document.getElementById("sf-sound").checked,
             show_weekday_house_chores: document.getElementById("sf-weekday-chores").checked,
         };

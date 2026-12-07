@@ -16,7 +16,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Lexend:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=11">
+    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=13">
 </head>
 <body>
     <canvas id="confetti-canvas" aria-hidden="true"></canvas>
@@ -74,16 +74,35 @@
                         </div>
                         <div class="hero-date" id="hero-date-label">Today</div>
                     </div>
-                    <div class="hero-time-chip" id="hero-time-left" title="Estimated remaining time today">⏱ 0m left</div>
                 </div>
 
-                <div class="points-wrap">
-                    <div class="points-label-row">
-                        <span>Daily Points</span>
-                        <span id="hero-points-text">0 / 100 pts</span>
+                <div class="section-goals-grid">
+                    <div class="sg-item">
+                        <div class="points-label-row">
+                            <span>🔁 Habits (Today)</span>
+                            <span id="sg-habits-text" class="sg-val-habits">0 / 50</span>
+                        </div>
+                        <div class="points-track">
+                            <div class="points-fill sg-fill-habits" id="sg-habits-fill" style="width: 0%"></div>
+                        </div>
                     </div>
-                    <div class="points-track">
-                        <div class="points-fill" id="hero-points-fill" style="width: 0%"></div>
+                    <div class="sg-item">
+                        <div class="points-label-row">
+                            <span>🏡 Life &amp; Chores (Wk)</span>
+                            <span id="sg-house-text" class="sg-val-house">0 / 100</span>
+                        </div>
+                        <div class="points-track">
+                            <div class="points-fill sg-fill-house" id="sg-house-fill" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    <div class="sg-item">
+                        <div class="points-label-row">
+                            <span>💼 Work (Wk)</span>
+                            <span id="sg-work-text" class="sg-val-work">0 / 250</span>
+                        </div>
+                        <div class="points-track">
+                            <div class="points-fill sg-fill-work" id="sg-work-fill" style="width: 0%"></div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -104,7 +123,7 @@
             </button>
             <button type="button" class="module-tab" data-tab="house" onclick="switchTab('house')">
                 <span class="tab-ico">🏡</span>
-                <span class="tab-txt">House</span>
+                <span class="tab-txt">Life &amp; Chores</span>
             </button>
             <button type="button" class="module-tab" data-tab="work" onclick="switchTab('work')">
                 <span class="tab-ico">💼</span>
@@ -156,7 +175,7 @@
                         <label for="tf-section">Section</label>
                         <select id="tf-section" onchange="onTaskSectionChange()">
                             <option value="habits">🔁 Daily Habits</option>
-                            <option value="house">🏡 House &amp; Personal</option>
+                            <option value="house">🏡 Life &amp; Chores</option>
                             <option value="work">💼 Work</option>
                         </select>
                     </div>
@@ -462,23 +481,31 @@
                 <button type="button" class="modal-close" onclick="closeModal('settings-modal')" aria-label="Close">✕</button>
             </div>
             <form class="modal-body" onsubmit="saveSettingsForm(event)">
-                <div class="form-grid-2">
+                <div class="form-grid-3">
                     <div class="form-row">
-                        <label for="sf-goal">Daily Points Goal</label>
-                        <input type="number" id="sf-goal" min="10" max="1000" step="5">
+                        <label for="sf-habits-goal">Habits Daily Goal (pts)</label>
+                        <input type="number" id="sf-habits-goal" min="5" max="500" step="5">
                     </div>
                     <div class="form-row">
-                        <label for="sf-work-hours">Weekly Work Capacity (hrs)</label>
-                        <input type="number" id="sf-work-hours" min="1" max="80" step="0.5">
+                        <label for="sf-life-goal">Life &amp; Chores Wk Goal</label>
+                        <input type="number" id="sf-life-goal" min="10" max="1000" step="10">
+                    </div>
+                    <div class="form-row">
+                        <label for="sf-work-goal">Work Weekly Goal (pts)</label>
+                        <input type="number" id="sf-work-goal" min="10" max="2000" step="10">
                     </div>
                 </div>
-                <div class="form-grid-2">
+                <div class="form-grid-3">
                     <div class="form-row">
-                        <label for="sf-sat-hours">Saturday Chore Cap (hrs)</label>
+                        <label for="sf-work-hours">Work Capacity (hrs/wk)</label>
+                        <input type="number" id="sf-work-hours" min="1" max="80" step="0.5">
+                    </div>
+                    <div class="form-row">
+                        <label for="sf-sat-hours">Saturday Cap (hrs)</label>
                         <input type="number" id="sf-sat-hours" min="0.5" max="16" step="0.5">
                     </div>
                     <div class="form-row">
-                        <label for="sf-sun-hours">Sunday Chore Cap (hrs)</label>
+                        <label for="sf-sun-hours">Sunday Cap (hrs)</label>
                         <input type="number" id="sf-sun-hours" min="0.5" max="16" step="0.5">
                     </div>
                 </div>
@@ -490,7 +517,7 @@
                     </label>
                     <label class="toggle-chip">
                         <input type="checkbox" id="sf-weekday-chores">
-                        <span>Show overdue house chores in Today view on weekdays</span>
+                        <span>Show overdue Life &amp; Chores items in Today view on weekdays</span>
                     </label>
                 </div>
 
@@ -511,7 +538,7 @@
         </div>
     </div>
 
-    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=11"></script>
+    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=14"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/companion.css') }}?v=3">
     <script src="{{ url_for('static', filename='js/companion.js') }}?v=4"></script>
 </body>
