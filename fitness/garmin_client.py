@@ -1216,19 +1216,6 @@ def server_warmup():
             if os.path.exists(lock_file): os.remove(lock_file)
         except: pass
 
-@app.route('/api/warmup', methods=['GET'])
-def trigger_warmup():
-    """Endpoint for the login page to trigger a refresh/warmup of data."""
-    # We start it in a new thread so it doesn't block the login page load
-    threading.Thread(target=server_warmup, daemon=True).start()
-    return jsonify({'status': 'warmup_started'})
-
-# Shared logic for AI insights is defined further down the file.
-
-# Start warmup thread if not in debug reload
-if os.environ.get('WERKZEUG_RUN_MAIN') == 'true' or not app.debug:
-    threading.Thread(target=server_warmup, daemon=True).start()
-
 # Track repeated polyline fetch failures so broken/deleted activities don't block syncing forever
 poly_fail_counts = {}
 
