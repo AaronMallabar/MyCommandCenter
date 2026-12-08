@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -20,10 +21,12 @@ except Exception:
 
 SETTINGS_FILE = os.path.join(COMPANION_DATA_DIR, "settings.json")
 AI_CACHE_FILE = os.path.join(COMPANION_DATA_DIR, "ai_cache.json")
+MEMORY_FILE = os.path.join(COMPANION_DATA_DIR, "memory.json")
 GARMIN_CACHE_DIR = GARMIN_DATA_DIR
 
-VALID_ANIMALS = ("penguin", "fox", "cat", "shiba", "frog", "robot")
-VALID_PERSONALITIES = (
+CONCRETE_ANIMALS = ("penguin", "fox", "cat", "shiba", "frog", "robot", "clippy")
+VALID_ANIMALS = CONCRETE_ANIMALS + ("random",)
+CONCRETE_PERSONALITIES = (
     "coach",
     "scientist",
     "strategist",
@@ -31,9 +34,11 @@ VALID_PERSONALITIES = (
     "cheerleader",
     "sarcastic",
     "zen",
+    "clippy",
 )
+VALID_PERSONALITIES = CONCRETE_PERSONALITIES + ("random",)
 VALID_RENDER_MODES = ("3d", "2d")
-VALID_ROAM_MODES = ("roam", "docked")
+VALID_ROAM_MODES = ("sidebars", "roam", "docked")
 VALID_MOODS = ("celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad")
 
 PERSONALITY_PROFILES = {
@@ -94,6 +99,15 @@ PERSONALITY_PROFILES = {
         ),
         "chat_style": "calm mindful guide (low-stress tone, always grounded in real numbers plus one concrete micro-step)",
     },
+    "clippy": {
+        "label": "90s Office Assistant",
+        "voice_prompt": (
+            "Earnest, nostalgic, slightly nosy 90s paperclip office assistant! Frequently open thoughts or nudges with "
+            "classic 'It looks like you're...' framing grounded in Aaron's real numbers and current page_context, "
+            "playfully eager to help, and always offering a crisp, concrete next action."
+        ),
+        "chat_style": "earnest nostalgic 90s paperclip assistant ('It looks like you're...', playfully eager and concrete)",
+    },
 }
 
 VALID_ACTION_URLS = {
@@ -117,12 +131,13 @@ DEFAULT_COMPANION_SETTINGS = {
     "personality": "coach",
     "deficit_target": 500,
     "render_mode": "3d",
-    "roam_mode": "roam",
+    "roam_mode": "sidebars",
     "minimized": False,
     "nudges_enabled": True,
 }
 
 _settings_lock = threading.RLock()
+_memory_lock = threading.RLock()
 AI_CACHE_TTL_SEC = 1800
 
 
@@ -215,6 +230,144 @@ def save_companion_settings(updates):
         _sanitize_companion_settings(current)
         _atomic_write_json(SETTINGS_FILE, current)
         return current
+
+
+def resolve_active_identity(settings, seed=None):
+    """Resolve 'random' animal/personality deterministically for a given page-load seed."""
+    seed_str = str(seed or uuid.uuid4().hex)
+    animal = settings.get("animal", DEFAULT_COMPANION_SETTINGS["animal"])
+    if animal == "random":
+        idx = int(hashlib.sha256((seed_str + ":animal").encode("utf-8")).hexdigest()[:8], 16) % len(CONCRETE_ANIMALS)
+        animal = CONCRETE_ANIMALS[idx]
+    elif animal not in CONCRETE_ANIMALS:
+        animal = DEFAULT_COMPANION_SETTINGS["animal"]
+
+    personality = settings.get("personality", DEFAULT_COMPANION_SETTINGS["personality"])
+    if personality == "random":
+        idx = int(hashlib.sha256((seed_str + ":personality").encode("utf-8")).hexdigest()[:8], 16) % len(CONCRETE_PERSONALITIES)
+        personality = CONCRETE_PERSONALITIES[idx]
+    elif personality not in CONCRETE_PERSONALITIES:
+        personality = DEFAULT_COMPANION_SETTINGS["personality"]
+
+    return animal, personality
+
+
+def load_companion_memories():
+    """Load persistent companion memory notes from disk."""
+    with _memory_lock:
+        if not os.path.exists(MEMORY_FILE):
+            return []
+        try:
+            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                cleaned = []
+                for item in data:
+                    if isinstance(item, dict) and str(item.get("text") or "").strip():
+                        cleaned.append({
+                            "id": str(item.get("id") or uuid.uuid4().hex[:8]),
+                            "text": str(item["text"]).strip()[:160],
+                            "created_at": str(item.get("created_at") or ""),
+                        })
+                return cleaned[-25:]
+        except Exception as e:
+            logger.debug(f"Failed to read companion memories: {e}")
+        return []
+
+
+def add_companion_memory(text):
+    """Persist a concise memory note (deduplicated, max 25 items)."""
+    clean = str(text or "").strip()[:160]
+    if len(clean) < 3:
+        return None
+    with _memory_lock:
+        memories = load_companion_memories()
+        low = clean.lower()
+        for existing in memories:
+            if existing["text"].lower() == low:
+                return existing
+        entry = {
+            "id": uuid.uuid4().hex[:8],
+            "text": clean,
+            "created_at": datetime.now(EST).date().isoformat(),
+        }
+        memories.append(entry)
+        memories = memories[-25:]
+        _atomic_write_json(MEMORY_FILE, memories)
+        return entry
+
+
+def delete_companion_memory(mem_id):
+    """Remove a saved companion memory note by id."""
+    target = str(mem_id or "").strip()
+    with _memory_lock:
+        memories = load_companion_memories()
+        filtered = [m for m in memories if m.get("id") != target]
+        _atomic_write_json(MEMORY_FILE, filtered)
+        return filtered
+
+
+def _extract_explicit_memory(message):
+    """Extract an explicit 'Remember that ...' statement from chat."""
+    m = re.match(
+        r"(?i)^\s*(?:please\s+)?(?:remember(?:\s+that)?|note(?:\s+that)?|keep\s+in\s+mind(?:\s+that)?)\s*[:,-]?\s+(.+)$",
+        str(message or "").strip(),
+    )
+    if not m:
+        return None
+    fact = m.group(1).strip().rstrip(".")
+    if len(fact) < 3:
+        return None
+    return add_companion_memory(fact)
+
+
+def log_quick_water(ounces=16):
+    """Increment today's cached hydration log cleanly without blocking on network."""
+    try:
+        oz = max(1.0, min(64.0, float(ounces or 16)))
+    except (TypeError, ValueError):
+        oz = 16.0
+    added_ml = oz * 29.5735
+    now = datetime.now(EST)
+    date_str = now.date().isoformat()
+    month_key = now.strftime("%Y-%m")
+    fpath = os.path.join(GARMIN_CACHE_DIR, "hydration", f"{month_key}.json")
+
+    month_data = {}
+    if os.path.exists(fpath):
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                month_data = loaded
+        except Exception:
+            month_data = {}
+
+    curr_entry = month_data.get(date_str) or {}
+    curr_intake = float(curr_entry.get("intake", 0) or 0)
+    curr_goal = float(curr_entry.get("goal", 2839.0) or 2839.0)
+    new_intake = round(curr_intake + added_ml, 1)
+    month_data[date_str] = {
+        "intake": new_intake,
+        "goal": curr_goal,
+        "timestamp": time.time(),
+    }
+    _atomic_write_json(fpath, month_data)
+
+    if os.getenv("GARMIN_EMAIL") and os.getenv("GARMIN_PASSWORD"):
+        try:
+            from fitness import garmin_client as gc
+            mgr = gc.get_sync_manager()
+            if mgr and getattr(mgr, "client", None) is not None:
+                mgr.client.add_hydration_data(value_in_ml=round(added_ml, 1), cdate=date_str)
+        except Exception as e:
+            logger.debug(f"Companion quick water Garmin push skipped: {e}")
+
+    return {
+        "added_oz": round(oz, 1),
+        "hydration_oz": round(new_intake / 29.5735, 1),
+        "hydration_goal_oz": round(curr_goal / 29.5735),
+    }
 
 
 def _read_garmin_month_day(metric, date_obj):
@@ -481,6 +634,77 @@ def _load_extra_context(today_str):
     return {"weather": weather, "read_later_topics": read_later}
 
 
+def _load_7day_trends(today_date):
+    """Compute lightweight 7-day rolling averages from cached Garmin & nutrition logs."""
+    steps_vals = []
+    step_goal_days = 0
+    sleep_vals = []
+    hrv_vals = []
+    day_strs = []
+
+    for i in range(1, 8):
+        d = today_date - timedelta(days=i)
+        day_strs.append(d.isoformat())
+        st_rec = _read_garmin_month_day("steps", d)
+        stat_rec = _read_garmin_month_day("stats", d)
+        day_steps = max(
+            int(float(st_rec.get("totalSteps") or 0)),
+            int(float(stat_rec.get("steps") or 0)),
+        )
+        day_goal = int(float(st_rec.get("stepGoal") or stat_rec.get("steps_goal") or 10000)) or 10000
+        if day_steps > 0:
+            steps_vals.append(day_steps)
+            if day_steps >= day_goal:
+                step_goal_days += 1
+
+        sl_rec = _read_garmin_month_day("sleep", d)
+        sl_sec = float(sl_rec.get("sleepTimeSeconds") or 0)
+        if sl_sec > 0:
+            sleep_vals.append(sl_sec / 3600.0)
+
+        hrv_rec = _read_garmin_month_day("hrv", d)
+        hrv_v = hrv_rec.get("lastNightAvg") or hrv_rec.get("weeklyAvg")
+        if hrv_v:
+            try:
+                hrv_vals.append(float(hrv_v))
+            except (TypeError, ValueError):
+                pass
+
+    food_by_day = {}
+    try:
+        if os.path.exists(FOOD_LOGS_FILE):
+            with open(FOOD_LOGS_FILE, "r", encoding="utf-8") as f:
+                logs = json.load(f)
+            if isinstance(logs, list):
+                day_set = set(day_strs)
+                for entry in logs:
+                    if not isinstance(entry, dict):
+                        continue
+                    dt = entry.get("date")
+                    if dt in day_set:
+                        bucket = food_by_day.setdefault(dt, {"kcal": 0.0, "pro": 0.0})
+                        bucket["kcal"] += float(entry.get("calories") or 0)
+                        bucket["pro"] += float(entry.get("protein_g") or entry.get("protein") or 0)
+    except Exception:
+        pass
+
+    logged_days = [v for v in food_by_day.values() if v["kcal"] > 0]
+    w_now = _read_latest_weight_lbs(today_date)
+    w_prev = _read_latest_weight_lbs(today_date - timedelta(days=7))
+    weight_delta = round(w_now - w_prev, 1) if (w_now is not None and w_prev is not None) else None
+
+    return {
+        "avg_steps_7d": round(sum(steps_vals) / len(steps_vals)) if steps_vals else None,
+        "step_goal_days_7d": step_goal_days,
+        "avg_sleep_hours_7d": round(sum(sleep_vals) / len(sleep_vals), 1) if sleep_vals else None,
+        "avg_hrv_7d": round(sum(hrv_vals) / len(hrv_vals)) if hrv_vals else None,
+        "avg_calories_in_7d": round(sum(d["kcal"] for d in logged_days) / len(logged_days)) if logged_days else None,
+        "avg_protein_g_7d": round(sum(d["pro"] for d in logged_days) / len(logged_days)) if logged_days else None,
+        "logged_food_days_7d": len(logged_days),
+        "weight_delta_7d_lbs": weight_delta,
+    }
+
+
 def _load_tasks_state():
     """Load hydrated Task Manager state cleanly."""
     try:
@@ -580,8 +804,8 @@ def _determine_mood(fitness, nutrition, task_data):
 
 
 def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
-    """Deterministic fallback thought, nudges, and pet lines for all 7 personalities."""
-    p = personality if personality in VALID_PERSONALITIES else DEFAULT_COMPANION_SETTINGS["personality"]
+    """Deterministic fallback thought, nudges, and pet lines for all 8 concrete personalities."""
+    p = personality if personality in CONCRETE_PERSONALITIES else DEFAULT_COMPANION_SETTINGS["personality"]
     s = task_data["summary"]
     prompts = task_data["prompts"]
     nudges = []
@@ -605,9 +829,11 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
                 "cheerleader": f"Heads up! '{top_u['title']}' hit the {lbl} zone — let's slot it into the weekend!",
                 "sarcastic": f"'{top_u['title']}' casually hit '{lbl}'. Just putting it on your radar.",
                 "zen": f"'{top_u['title']}' is at {lbl} — set aside one calm 15-min window to clear it.",
+                "clippy": f"It looks like '{top_u['title']}' reached {lbl}! Want to schedule it for this weekend?",
             }),
             "action_label": "House Chores",
             "action_url": "/tasks/?tab=house",
+            "task_id": top_u.get("id"),
         })
     elif task_data["overdue_tasks"]:
         top = task_data["overdue_tasks"][0]
@@ -622,9 +848,11 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
                 "cheerleader": f"Hey! '{top['title']}' is {days}d overdue — knock it out or push it!",
                 "sarcastic": f"'{top['title']}' has been patiently waiting {days}d. Do it or move the date?",
                 "zen": f"'{top['title']}' is {days}d overdue — take 5 quiet minutes to start or reschedule it.",
+                "clippy": f"It looks like '{top['title']}' is {days}d overdue! Should we knock it out or push it?",
             }),
             "action_label": "Open Task",
             "action_url": f"/tasks/?tab={sec_tab}",
+            "task_id": top.get("id"),
         })
 
     if task_data["pending_habits"]:
@@ -641,9 +869,11 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
                 "cheerleader": f"Quick win alert! Don't forget '{h['title']}'{prog} today!",
                 "sarcastic": f"Friendly reminder that '{h['title']}'{prog} won't check itself off.",
                 "zen": f"Anchor your afternoon with '{h['title']}'{prog} — one small, steady checkmark.",
+                "clippy": f"It looks like you haven't checked off '{h['title']}'{prog} yet! Click Done when ready.",
             }),
             "action_label": "Check Off",
             "action_url": "/tasks/?tab=today",
+            "task_id": h.get("id"),
         })
 
     if nutrition["hunger_state"] == "hungry":
@@ -659,6 +889,7 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
                 "cheerleader": f"Careful — {deficit} kcal deficit ({kcal} in vs {burned} burned). Grab some protein so you aren't underfueled!",
                 "sarcastic": f"{kcal} in vs {burned} burned ({deficit} kcal gap). Bold strategy, maybe feed the machine.",
                 "zen": f"A {deficit} kcal gap ({kcal} in / {burned} out) — pause for a calm, protein-rich meal next.",
+                "clippy": f"It looks like you're running a {deficit} kcal gap ({kcal} in / {burned} out)! Want to log a protein meal?",
             }),
             "action_label": "Log Food",
             "action_url": "/fitness#section-nutrition",
@@ -674,6 +905,7 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
                 "cheerleader": f"Currently in a {surplus} kcal surplus — a brisk walk later will balance it out!",
                 "sarcastic": f"Intake ({nutrition['calories_in']} kcal) lapped burn ({nutrition['calories_burned']} kcal). Victory lap walk?",
                 "zen": f"Intake is +{surplus} kcal over burn ({nutrition['calories_in']}/{nutrition['calories_burned']}) — a 15-min walk restores balance.",
+                "clippy": f"It looks like you're +{surplus} kcal ahead of burn! Would you like to balance it with a quick walk?",
             }),
             "action_label": "Nutrition",
             "action_url": "/fitness#section-nutrition",
@@ -690,6 +922,7 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
                 "cheerleader": f"You crushed {aname} today! Feeling unstoppable!",
                 "sarcastic": f"Look at you finishing {aname}. Show-off. (Seriously, nice work.)",
                 "zen": f"{aname} is complete; drink a glass of water ({fitness['hydration_oz']} oz logged) and let your body recover.",
+                "clippy": f"It looks like you finished {aname}! Don't forget to hydrate ({hyd_pct}% of water goal).",
             }),
             "action_label": "Fitness",
             "action_url": "/fitness",
@@ -705,6 +938,7 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
                 "cheerleader": "Weekend's almost here! Want to plan chores around the weather?",
                 "sarcastic": "The weekend won't plan itself. Pick two chores before Saturday surprises you.",
                 "zen": "Spend 2 calm minutes sketching weekend chores around the forecast so Saturday feels unhurried.",
+                "clippy": "It looks like you're heading toward the weekend! Want me to open the Weekend Chore Planner?",
             }),
             "action_label": "Plan Weekend",
             "action_url": "/tasks/?planner=weekend",
@@ -722,6 +956,7 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
                 "cheerleader": f"Doing great! {done}/{due} Today tasks checked off so far.",
                 "sarcastic": f"{done}/{due} done. Steady progress — we love to see it.",
                 "zen": f"Steady day: {done}/{due} tasks done, {fitness['steps_today']:,} steps, {nutrition['calorie_deficit']} kcal gap. Stay present.",
+                "clippy": f"It looks like you're at {done}/{due} tasks and {steps_pct}% steps! Need a quick tip?",
             }),
             "action_label": "Open Tasks",
             "action_url": "/tasks/",
@@ -773,6 +1008,11 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
             f"Thank you for the pause. Take a sip of water ({hyd_pct}% of goal) before your next step.",
             "Steady rhythm beats speed. One calm action at a time.",
         ],
+        "clippy": [
+            f"It looks like you're giving me a pat! ({s.get('done_today', 0)}/{s.get('due_today', 0)} tasks complete so far!)",
+            "Need help formatting your afternoon? I brought extra paperclips.",
+            f"Boing! Hydration is at {hyd_pct}% — want me to log +16 oz for you?",
+        ],
     }[p]
 
     thought = nudges[0]["text"]
@@ -786,8 +1026,8 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
     }
 
 
-def _build_ai_context(settings, fitness, nutrition, task_data, extra=None, now=None):
-    """Assemble full structured context across Time, Fitness, Deficit/Nutrition, Tasks, Weather & Reading."""
+def _build_ai_context(settings, fitness, nutrition, task_data, extra=None, now=None, memories=None, trends_7d=None, page_context=""):
+    """Assemble full structured context across Time, Fitness, Deficit/Nutrition, Tasks, Trends, Memory & Page."""
     now = now or datetime.now(EST)
     extra = extra or {}
     s = task_data["summary"]
@@ -810,9 +1050,12 @@ def _build_ai_context(settings, fitness, nutrition, task_data, extra=None, now=N
         "hour": hour,
         "day_phase": day_phase,
         "day_of_week": now.strftime("%A"),
+        "page_context": str(page_context or "")[:64],
         "animal": settings["animal"],
         "name": settings["name"],
         "personality": settings["personality"],
+        "memories": [m["text"] for m in (memories or [])[-15:]],
+        "trends_7d": trends_7d or {},
         "analytics": {
             "day_progress_pct": day_progress_pct,
             "deficit_delta_vs_target": deficit_delta_vs_target,
@@ -888,11 +1131,22 @@ def _build_ai_context(settings, fitness, nutrition, task_data, extra=None, now=N
     }
 
 
-def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, extra=None, force_refresh=False):
+def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, extra=None, force_refresh=False, memories=None, trends_7d=None, page_context=""):
     """Use Gemini to generate dynamic mood, thought, nudges, and pet quips, cached for 30m."""
     now = datetime.now(EST)
+    memories = memories if memories is not None else []
     fallback = _build_fallback_brain(settings["personality"], base_mood, fitness, nutrition, task_data)
-    ctx = _build_ai_context(settings, fitness, nutrition, task_data, extra=extra, now=now)
+    ctx = _build_ai_context(
+        settings,
+        fitness,
+        nutrition,
+        task_data,
+        extra=extra,
+        now=now,
+        memories=memories,
+        trends_7d=trends_7d,
+        page_context=page_context,
+    )
     s = task_data["summary"]
     prompts = task_data["prompts"]
 
@@ -901,6 +1155,9 @@ def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, extra
         "name": settings["name"],
         "personality": settings["personality"],
         "deficit_target": settings["deficit_target"],
+        "page": page_context or "",
+        "mem_cnt": len(memories),
+        "mem_last": memories[-1]["id"] if memories else "",
         "half_hour": f"{now.date().isoformat()}-{now.hour}:{now.minute // 30}",
         "readiness": fitness["readiness_score"],
         "worked_out": fitness["worked_out_today"],
@@ -1036,6 +1293,8 @@ def _build_fallback_chat_reply(message, ctx, base_mood):
             return f"{core_msg} (Not bad at all, honestly.)"
         if p == "zen":
             return f"{core_msg} Take one calm step next."
+        if p == "clippy":
+            return f"It looks like you're checking in! {core_msg} Would you like help tackling the next step?"
         return core_msg
 
     if any(k in low for k in ("context", "what do you know", "see", "data")):
@@ -1119,23 +1378,45 @@ def _build_fallback_chat_reply(message, ctx, base_mood):
     }
 
 
-def chat_with_companion(message, history=None):
-    """Interactive chat with the companion using full live fitness, deficit, time, and task context."""
+def chat_with_companion(message, history=None, seed=None, page_context=""):
+    """Interactive chat with the companion using full live fitness, deficit, memory, trends, and task context."""
     clean_msg = str(message or "").strip()[:600]
     if not clean_msg:
         raise ValueError("Message cannot be empty")
 
     now = datetime.now(EST)
     today_str = now.date().isoformat()
-    settings = load_companion_settings()
+    raw_settings = load_companion_settings()
+    active_animal, active_personality = resolve_active_identity(raw_settings, seed=seed)
+    settings = {**raw_settings, "animal": active_animal, "personality": active_personality}
+
+    saved_mem = _extract_explicit_memory(clean_msg)
+    memories = load_companion_memories()
+    trends_7d = _load_7day_trends(now.date())
+
     fitness = _load_fitness_state(today_str, now=now)
     nutrition = _load_today_nutrition(today_str, settings["deficit_target"], fitness, now=now)
     task_data = _load_tasks_state()
     extra = _load_extra_context(today_str)
     base_mood = _determine_mood(fitness, nutrition, task_data)
-    ctx = _build_ai_context(settings, fitness, nutrition, task_data, extra=extra, now=now)
+    ctx = _build_ai_context(
+        settings,
+        fitness,
+        nutrition,
+        task_data,
+        extra=extra,
+        now=now,
+        memories=memories,
+        trends_7d=trends_7d,
+        page_context=page_context,
+    )
 
     fallback = _build_fallback_chat_reply(clean_msg, ctx, base_mood)
+    if saved_mem:
+        fallback["reply"] = f"Got it — I'll remember: \"{saved_mem['text']}\". {fallback['reply']}"
+    fallback["remembered"] = saved_mem["text"] if saved_mem else None
+    fallback["memories_count"] = len(memories)
+
     if not os.getenv("GEMINI_API_KEY"):
         return fallback
 
@@ -1154,7 +1435,7 @@ def chat_with_companion(message, history=None):
         prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal command center.
 Active personality "{profile['label']}" ({settings['personality']}): {profile['voice_prompt']}
 
-Live context right now:
+Live context right now (including saved memories, 7-day rolling trends, and current page_context):
 {json.dumps(ctx, ensure_ascii=False)}
 
 Recent chat:
@@ -1162,10 +1443,11 @@ Recent chat:
 
 Aaron just said: "{clean_msg}"
 
-Reply directly as {settings['name']} in 1–3 concise, helpful sentences grounded in his real numbers (time of day, calorie deficit = burned minus consumed, protein density, hydration, steps, sleep/HRV/readiness, tasks, chores, weather). Stay strictly true to your personality mode.
+Reply directly as {settings['name']} in 1–3 concise, helpful sentences grounded in his real numbers (time of day, calorie deficit = burned minus consumed, protein density, hydration, steps, sleep/HRV/readiness, 7-day trends, memories, tasks, chores, weather). Stay strictly true to your personality mode.
 Return JSON with keys:
 - "reply": your response text (max 420 chars)
 - "mood": one of ["celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad"]
+- "remember": null or a concise (<120 char) durable personal fact, goal, injury, or preference Aaron just shared that should be remembered across future days
 """
         ai_res, _ = np_engine._call_gemini_json(prompt, model_name=model_pref)
         if not isinstance(ai_res, dict) or not str(ai_res.get("reply") or "").strip():
@@ -1174,31 +1456,78 @@ Return JSON with keys:
         mood = str(ai_res.get("mood") or base_mood).lower()
         if mood not in VALID_MOODS:
             mood = base_mood
-        return {"reply": reply_txt, "mood": mood, "ai_powered": True}
+
+        ai_remembered = saved_mem
+        if not ai_remembered and ai_res.get("remember"):
+            ai_remembered = add_companion_memory(ai_res.get("remember"))
+
+        return {
+            "reply": reply_txt,
+            "mood": mood,
+            "ai_powered": True,
+            "remembered": ai_remembered["text"] if ai_remembered else None,
+            "memories_count": len(load_companion_memories()),
+        }
     except Exception as e:
         logger.debug(f"Companion chat fallback used: {e}")
         return fallback
 
 
-def get_companion_state(force_refresh=False):
-    """Return complete companion mood, AI thought, stats, nudges, and settings."""
+def get_companion_state(force_refresh=False, seed=None, page_context=""):
+    """Return complete companion mood, resolved random identity, quick tasks, memories, trends, and nudges."""
     now = datetime.now(EST)
     today_str = now.date().isoformat()
-    settings = load_companion_settings()
+    raw_settings = load_companion_settings()
+    active_animal, active_personality = resolve_active_identity(raw_settings, seed=seed)
+    effective_settings = {**raw_settings, "animal": active_animal, "personality": active_personality}
 
+    memories = load_companion_memories()
+    trends_7d = _load_7day_trends(now.date())
     fitness = _load_fitness_state(today_str, now=now)
-    nutrition = _load_today_nutrition(today_str, settings["deficit_target"], fitness, now=now)
+    nutrition = _load_today_nutrition(today_str, raw_settings["deficit_target"], fitness, now=now)
     task_data = _load_tasks_state()
     extra = _load_extra_context(today_str)
     base_mood = _determine_mood(fitness, nutrition, task_data)
-    brain = _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, extra=extra, force_refresh=force_refresh)
+    brain = _generate_ai_brain(
+        effective_settings,
+        base_mood,
+        fitness,
+        nutrition,
+        task_data,
+        extra=extra,
+        force_refresh=force_refresh,
+        memories=memories,
+        trends_7d=trends_7d,
+        page_context=page_context,
+    )
+
+    quick_tasks = []
+    for t in task_data["pending_today"]:
+        if not t.get("id"):
+            continue
+        tpd = int(t.get("times_per_day", 1) or 1)
+        cnt = int(t.get("today_count", 0) or 0)
+        quick_tasks.append({
+            "id": t["id"],
+            "title": str(t.get("title") or "")[:44],
+            "section": t.get("section", "today"),
+            "progress": f"{cnt}/{tpd}" if tpd > 1 else "",
+        })
+        if len(quick_tasks) >= 3:
+            break
 
     return {
-        "settings": settings,
+        "settings": raw_settings,
+        "active_animal": active_animal,
+        "active_personality": active_personality,
         "mood": brain["mood"],
         "mood_label": brain["mood_label"],
         "thought": brain["thought"],
         "ai_powered": brain.get("ai_powered", False),
+        "memories_count": len(memories),
+        "memories": memories,
+        "trends_7d": trends_7d,
+        "quick_tasks": quick_tasks,
         "stats": {
             "current_time": now.strftime("%I:%M %p").lstrip("0"),
             "energy_pct": fitness["energy_pct"],

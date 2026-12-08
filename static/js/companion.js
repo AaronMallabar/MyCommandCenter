@@ -3,8 +3,10 @@
 
     let compState = null;
     let popoverOpen = false;
-    let popoverTab = "status"; // "status" | "chat" | "customize"
+    let popoverTab = "status"; // "status" | "chat" | "memory" | "customize"
     let bubbleDismissed = false;
+    let bubbleShownAt = performance.now();
+    let lastBubbleText = "";
     let nudgeIndex = 0;
     let petIndex = 0;
     let trickIndex = 0;
@@ -12,6 +14,10 @@
     let refreshingAi = false;
     let chatSending = false;
     let prevDoneToday = null;
+    let quickActionBusy = false;
+
+    // Per-page-load random seed
+    let pageSeed = Math.random().toString(36).slice(2, 10);
 
     // Preview state in Customize tab
     let previewPersonality = null;
@@ -21,7 +27,7 @@
     let init3dStarted = false;
     let webglFailed = false;
 
-    // Roaming & physics state
+    // Roaming, hopping & auto-yield state
     const POS_STORAGE_KEY = "companion_pos_x_v1";
     const CHAT_STORAGE_KEY = "companion_chat_history_v1";
     const PREFERS_REDUCED_MOTION = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -38,16 +44,30 @@
                 if (Number.isFinite(parsed)) return parsed;
             }
         } catch (_) {}
-        return 18;
+        return 14;
     })();
     let stageY = 0; // height above floor in px (positive = up)
+    let basePerchY = 0; // resting sidebar perch height
+    let targetPerchY = 0;
     let velY = 0;
     let roamTargetX = stageX;
     let roamPhase = "idle"; // "idle" | "walk"
     let roamPhaseTimer = 4.2;
     let walkDir = 1;
-    let walkSpeed = 56;
+    let walkSpeed = 58;
     let footstepTimer = 0;
+
+    // Discrete hop trajectory for Frog & Clippy
+    let hopActive = false;
+    let hopElapsed = 0;
+    let hopDuration = 0.74;
+    let hopStartX = stageX;
+    let hopEndX = stageX;
+    let hopStartY = 0;
+    let hopEndY = 0;
+    let hopPhase = 0;
+
+    // Non-intrusive interaction awareness
     let isHovered = false;
     let isDragging = false;
     let pointerDown = false;
@@ -59,6 +79,8 @@
     let dragStartStageY = 0;
     let pointerLookX = 0;
     let pointerLookY = 0;
+    let userScrollingUntil = 0;
+    let externalInputFocused = false;
     let lastPhysTs = performance.now();
 
     let chatHistory = (() => {
@@ -83,6 +105,20 @@
         } catch (_) {}
     }
 
+    function detectPageContext() {
+        const path = window.location.pathname || "/";
+        if (path.startsWith("/fitness")) {
+            const h = (window.location.hash || "").replace("#", "");
+            return h ? `fitness:${h}` : "fitness";
+        }
+        if (path.startsWith("/newspaper")) return "newspaper";
+        if (path.startsWith("/tasks")) {
+            const tab = new URLSearchParams(window.location.search).get("tab");
+            return tab ? `tasks:${tab}` : "tasks";
+        }
+        return "home";
+    }
+
     const ANIMAL_META = {
         penguin: { emoji: "🐧", label: "Penguin" },
         fox: { emoji: "🦊", label: "Fox" },
@@ -90,6 +126,8 @@
         shiba: { emoji: "🐶", label: "Shiba" },
         frog: { emoji: "🐸", label: "Frog" },
         robot: { emoji: "🤖", label: "Robo-Bot" },
+        clippy: { emoji: "📎", label: "Clippy" },
+        random: { emoji: "🎲", label: "Random" },
     };
 
     const PERSONALITY_META = {
@@ -109,7 +147,7 @@
             desc: "Quantified-self n=1 analyst. Cites exact ratios, calorie deltas, HRV, and highest-ROI interventions.",
             sample: "Deficit is -480 kcal (-20 vs target), protein density 42g/1k kcal. +16 oz water raises adherence.",
             tricks: ["scan", "spin", "backflip"],
-            starters: ["Run my daily telemetry", "How's my deficit & protein?", "What's the highest-ROI move?", "Summarize my readiness data"],
+            starters: ["Run my daily telemetry", "How's my deficit & protein?", "What's the highest-ROI move?", "Summarize my 7-day trends"],
         },
         strategist: {
             emoji: "🧭",
@@ -156,6 +194,24 @@
             tricks: ["zen_float", "spin", "pet"],
             starters: ["Calm check-in on my day", "One mindful next step?", "How's my energy & sleep?", "How's my calorie balance?"],
         },
+        clippy: {
+            emoji: "📎",
+            badge: "Clippy",
+            label: "90s Office Assistant",
+            desc: "Nostalgic Microsoft paperclip energy: 'It looks like you're...' backed by your real suite stats.",
+            sample: "It looks like you're 16 oz short on water! Want me to log a quick glass right now?",
+            tricks: ["clippy_twist", "spin", "pet"],
+            starters: ["It looks like I need a plan", "What did you notice today?", "Check my deficit & protein", "Remember a preference for me"],
+        },
+        random: {
+            emoji: "🎲",
+            badge: "Random",
+            label: "Surprise Me (Random each load)",
+            desc: "Rolls a fresh personality every time you load a page so your companion stays surprising and fun.",
+            sample: "Every page refresh brings a new vibe — Coach, Scientist, Clippy, or Witty Sidekick!",
+            tricks: ["backflip", "spin"],
+            starters: ["Who are you today?", "What should I do next?", "How's my deficit?", "What context do you have?"],
+        },
     };
 
     const MOOD_PARTICLES = {
@@ -179,15 +235,53 @@
     }
 
     function getMinX() {
-        return 12;
+        return 10;
     }
 
     function getMaxX() {
-        return Math.max(24, window.innerWidth - getStageWidth() - 12);
+        return Math.max(20, window.innerWidth - getStageWidth() - 10);
     }
 
     function clampStageX(x) {
         return Math.max(getMinX(), Math.min(getMaxX(), x));
+    }
+
+    function measureLayoutZones() {
+        const stageW = getStageWidth();
+        const maxX = getMaxX();
+        const mainEl = document.querySelector(".container, .np-shell, .tm-app, main");
+        if (!mainEl) {
+            return {
+                hasSideGutters: false,
+                leftRange: [10, Math.min(48, maxX)],
+                rightRange: [Math.max(10, maxX - 48), maxX],
+                rect: null,
+            };
+        }
+        const rect = mainEl.getBoundingClientRect();
+        const leftGutterMax = Math.floor(rect.left - stageW - 8);
+        const rightGutterMin = Math.ceil(rect.right + 8);
+        const hasLeft = leftGutterMax >= 12;
+        const hasRight = rightGutterMin <= maxX - 6;
+        return {
+            hasSideGutters: hasLeft || hasRight,
+            hasLeft,
+            hasRight,
+            leftRange: hasLeft ? [10, leftGutterMax] : [10, Math.min(38, maxX)],
+            rightRange: hasRight ? [rightGutterMin, maxX] : [Math.max(10, maxX - 38), maxX],
+            rect,
+        };
+    }
+
+    function isOverCenterContent() {
+        const zones = measureLayoutZones();
+        if (!zones.rect) return false;
+        const stageW = getStageWidth();
+        return stageX + stageW > zones.rect.left + 8 && stageX < zones.rect.right - 8;
+    }
+
+    function hasOpenAppModal() {
+        return !!document.querySelector(".modal.active, .tm-modal-backdrop.open, .np-modal.open");
     }
 
     function renderFaceOverlay(mood, mouthY = 58) {
@@ -273,6 +367,25 @@
     function renderAnimalSvg(animal, mood) {
         const isChonk = mood === "overeaten";
         const bodyRx = isChonk ? 34 : 30;
+
+        if (animal === "clippy") {
+            return `
+                <svg class="companion-svg" viewBox="0 0 100 100" aria-hidden="true">
+                    <path d="M36 52 L36 28 A14 14 0 0 1 64 28 L64 70 A18 18 0 0 1 28 70 L28 32 A22 22 0 0 1 72 32 L72 62" fill="none" stroke="#cbd5e1" stroke-width="7.5" stroke-linecap="round"/>
+                    <path d="M36 52 L36 28 A14 14 0 0 1 64 28 L64 70 A18 18 0 0 1 28 70 L28 32 A22 22 0 0 1 72 32 L72 62" fill="none" stroke="#f8fafc" stroke-width="2.5" stroke-linecap="round" opacity="0.7"/>
+                    <path d="M28 24 Q37 18 45 24" fill="none" stroke="#0f172a" stroke-width="3.6" stroke-linecap="round"/>
+                    <path d="M55 24 Q63 18 72 24" fill="none" stroke="#0f172a" stroke-width="3.6" stroke-linecap="round"/>
+                    <g class="comp-eyes">
+                        <ellipse cx="38" cy="39" rx="8.5" ry="10.5" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+                        <ellipse cx="62" cy="39" rx="8.5" ry="10.5" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+                        <circle cx="39" cy="40" r="4.2" fill="#0f172a"/>
+                        <circle cx="61" cy="40" r="4.2" fill="#0f172a"/>
+                        <circle cx="37.5" cy="38.5" r="1.4" fill="#ffffff"/>
+                        <circle cx="59.5" cy="38.5" r="1.4" fill="#ffffff"/>
+                    </g>
+                </svg>
+            `;
+        }
 
         if (animal === "robot") {
             return `
@@ -382,8 +495,8 @@
                     <g class="comp-eyes">
                         <circle cx="34" cy="33" r="6.5" fill="#fff"/>
                         <circle cx="66" cy="33" r="6.5" fill="#fff"/>
-                        <circle cx="34" cy="33" r="3" fill="#0f172a"/>
-                        <circle cx="66" cy="33" r="3" fill="#0f172a"/>
+                        <ellipse cx="34" cy="33" rx="3.6" ry="2.4" fill="#0f172a"/>
+                        <ellipse cx="66" cy="33" rx="3.6" ry="2.4" fill="#0f172a"/>
                     </g>
                     <circle cx="31" cy="53" r="4" fill="#fb7185" opacity="0.5"/>
                     <circle cx="69" cy="53" r="4" fill="#fb7185" opacity="0.5"/>
@@ -422,6 +535,7 @@
                         <button type="button" id="companion-avatar-btn" class="companion-avatar-btn" aria-label="Open Companion">
                             <canvas id="companion-3d-canvas" class="companion-3d-canvas" width="112" height="112"></canvas>
                             <div id="companion-2d-fallback" class="companion-2d-fallback"></div>
+                            <span id="companion-quiet-dot" class="companion-quiet-dot" style="display:none;" title="Hover to read message">💬</span>
                             <span id="companion-particle" class="companion-particle" style="display:none;"></span>
                             <span id="companion-name-tag" class="companion-name-tag">Pip</span>
                         </button>
@@ -442,10 +556,13 @@
 
         btn.addEventListener("pointerenter", () => {
             isHovered = true;
+            bubbleShownAt = performance.now();
             if (controller3d) controller3d.setMotion({ walking: false });
+            updateBubbleVisibility();
         });
         btn.addEventListener("pointerleave", () => {
             isHovered = false;
+            updateBubbleVisibility();
         });
 
         btn.addEventListener("pointerdown", (e) => {
@@ -468,6 +585,7 @@
                 if (!isDragging && Math.hypot(dx, dy) >= 6) {
                     isDragging = true;
                     dragMoved = true;
+                    hopActive = false;
                     btn.classList.add("is-dragging");
                 }
                 if (isDragging) {
@@ -483,7 +601,6 @@
                 }
             }
 
-            // Cursor look tracking
             const rect = btn.getBoundingClientRect();
             const cx = rect.left + rect.width / 2;
             const cy = rect.top + rect.height / 2;
@@ -502,10 +619,12 @@
                     suppressNextClick = false;
                 }, 60);
                 roamTargetX = stageX;
+                basePerchY = stageY > 40 && !isOverCenterContent() ? stageY : 0;
+                targetPerchY = basePerchY;
                 roamPhase = "idle";
-                roamPhaseTimer = 3.5;
+                roamPhaseTimer = 4.0;
                 savePosX();
-                if (stageY > 1) velY = -40;
+                if (stageY > basePerchY + 2) velY = -40;
             }
         };
 
@@ -520,6 +639,31 @@
                 return;
             }
             window.companionTogglePopover();
+        });
+
+        window.addEventListener("scroll", () => {
+            userScrollingUntil = performance.now() + 1800;
+        }, { passive: true });
+
+        document.addEventListener("focusin", (e) => {
+            const root = document.getElementById("suite-companion-root");
+            if (!root || root.contains(e.target)) return;
+            const tag = (e.target && e.target.tagName) || "";
+            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+                externalInputFocused = true;
+            }
+        });
+        document.addEventListener("focusout", () => {
+            setTimeout(() => {
+                const active = document.activeElement;
+                const root = document.getElementById("suite-companion-root");
+                if (!active || (root && root.contains(active))) {
+                    externalInputFocused = false;
+                    return;
+                }
+                const tag = active.tagName || "";
+                externalInputFocused = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+            }, 20);
         });
 
         window.addEventListener("resize", () => {
@@ -544,7 +688,7 @@
 
         const pop = walker.querySelector(".companion-popover");
         if (pop) {
-            const popW = Math.min(334, window.innerWidth - 24);
+            const popW = Math.min(340, window.innerWidth - 24);
             const desiredLeft = flipRight ? -(popW - getStageWidth()) : 0;
             const minOffset = 12 - stageX;
             const maxOffset = window.innerWidth - 12 - popW - stageX;
@@ -582,6 +726,16 @@
         });
     }
 
+    function getActiveAnimal() {
+        if (!compState) return "penguin";
+        return compState.active_animal || (compState.settings && compState.settings.animal !== "random" ? compState.settings.animal : "penguin");
+    }
+
+    function getActivePersonality() {
+        if (!compState) return "coach";
+        return compState.active_personality || (compState.settings && compState.settings.personality !== "random" ? compState.settings.personality : "coach");
+    }
+
     function isUsing3D() {
         const s = (compState && compState.settings) || {};
         return (s.render_mode || "3d") === "3d" && !webglFailed && !!(controller3d && controller3d.ready);
@@ -607,10 +761,12 @@
 
     function sync3DState() {
         if (!compState) return;
-        const s = compState.settings || {};
-        const animal = s.animal || "penguin";
+        const animal = getActiveAnimal();
         const mood = compState.mood || "happy";
-        const personality = (popoverOpen && popoverTab === "customize" && previewPersonality) ? previewPersonality : (s.personality || "coach");
+        let personality = getActivePersonality();
+        if (popoverOpen && popoverTab === "customize" && previewPersonality && previewPersonality !== "random") {
+            personality = previewPersonality;
+        }
 
         if (controller3d && controller3d.ready) {
             controller3d.updateState({ animal, mood, personality });
@@ -621,20 +777,97 @@
         }
     }
 
+    function shouldTuckBubble(walkingNow) {
+        if (popoverOpen || bubbleDismissed) return false;
+        if (isHovered || customPetQuip) return false;
+        if (walkingNow || isDragging) return true;
+        if (isOverCenterContent()) return true;
+        if (performance.now() < userScrollingUntil) return true;
+        if (externalInputFocused || hasOpenAppModal()) return true;
+        if (performance.now() - bubbleShownAt > 10500) return true;
+        return false;
+    }
+
+    function updateBubbleVisibility(walkingNow = false) {
+        const bubbleLayer = document.getElementById("companion-bubble-layer");
+        const quietDot = document.getElementById("companion-quiet-dot");
+        if (!bubbleLayer || !quietDot) return;
+        const hasBubble = bubbleLayer.childElementCount > 0;
+        if (!hasBubble || popoverOpen) {
+            bubbleLayer.classList.remove("is-tucked");
+            quietDot.style.display = "none";
+            return;
+        }
+        const tuck = shouldTuckBubble(walkingNow);
+        bubbleLayer.classList.toggle("is-tucked", tuck);
+        quietDot.style.display = tuck ? "inline-flex" : "none";
+    }
+
+    function pickNextRoamDestination(roamMode, forceOpposite = false) {
+        const zones = measureLayoutZones();
+        const midX = window.innerWidth / 2;
+        const onLeft = stageX < midX;
+
+        if (roamMode === "sidebars") {
+            let goRight;
+            if (forceOpposite) {
+                goRight = onLeft;
+            } else if (zones.hasSideGutters) {
+                if (onLeft && !zones.hasLeft && zones.hasRight) goRight = true;
+                else if (!onLeft && !zones.hasRight && zones.hasLeft) goRight = false;
+                else goRight = Math.random() < 0.16 ? onLeft : !onLeft;
+            } else {
+                goRight = Math.random() < 0.2 ? onLeft : !onLeft;
+            }
+
+            const range = goRight ? zones.rightRange : zones.leftRange;
+            const span = Math.max(0, range[1] - range[0]);
+            roamTargetX = clampStageX(range[0] + Math.random() * span);
+
+            const switchingSides = goRight === onLeft;
+            if (!switchingSides && zones.hasSideGutters && window.innerHeight > 540) {
+                const perches = [0, 95, 190].filter((y) => y < window.innerHeight - 230);
+                targetPerchY = perches[Math.floor(Math.random() * perches.length)] || 0;
+            } else {
+                targetPerchY = 0;
+            }
+        } else {
+            const minX = getMinX();
+            const maxX = getMaxX();
+            let candidate = minX + Math.random() * Math.max(1, maxX - minX);
+            if (Math.abs(candidate - stageX) < 70) {
+                candidate = stageX < midX
+                    ? Math.min(maxX, stageX + 120 + Math.random() * 140)
+                    : Math.max(minX, stageX - 120 - Math.random() * 140);
+            }
+            roamTargetX = clampStageX(candidate);
+            targetPerchY = 0;
+        }
+
+        walkDir = roamTargetX >= stageX ? 1 : -1;
+        walkSpeed = 50 + Math.random() * 20;
+        roamPhase = "walk";
+        roamPhaseTimer = 11;
+        hopActive = false;
+    }
+
     function stepRoamingLoop(now) {
         const dt = Math.min(0.05, Math.max(0.001, (now - lastPhysTs) / 1000));
         lastPhysTs = now;
 
         const s = (compState && compState.settings) || {};
         const minimized = !!(s.minimized && !popoverOpen);
-        const roamEnabled = (s.roam_mode || "roam") === "roam" && !PREFERS_REDUCED_MOTION;
+        const roamMode = s.roam_mode || "sidebars";
+        const roamEnabled = roamMode !== "docked" && !PREFERS_REDUCED_MOTION;
+        const activeAnimal = getActiveAnimal();
+        const isHopper = activeAnimal === "frog" || activeAnimal === "clippy";
 
-        // Gravity & bounce when dropped above floor
-        if (!isDragging && (stageY > 0 || velY !== 0)) {
+        // Gravity & bounce when dropped above target perch
+        if (!isDragging && !hopActive && (stageY > basePerchY + 0.5 || velY !== 0)) {
             velY -= 1650 * dt;
             stageY += velY * dt;
-            if (stageY <= 0) {
-                stageY = 0;
+            if (stageY <= basePerchY) {
+                stageY = basePerchY;
                 if (Math.abs(velY) > 160) {
                     velY = -velY * 0.34;
                 } else {
@@ -645,47 +878,93 @@
         }
 
         let walkingNow = false;
-        const canRoam = compState && !minimized && roamEnabled && !popoverOpen && !isHovered && !isDragging && stageY === 0;
+        const canRoam = compState && !minimized && roamEnabled && !popoverOpen && !isHovered && !isDragging && velY === 0;
 
         if (canRoam) {
             roamPhaseTimer -= dt;
             if (roamPhase === "idle") {
                 if (roamPhaseTimer <= 0) {
-                    const minX = getMinX();
-                    const maxX = getMaxX();
-                    if (maxX - minX > 48) {
-                        let candidate = minX + Math.random() * (maxX - minX);
-                        if (Math.abs(candidate - stageX) < 70) {
-                            candidate = stageX < (minX + maxX) / 2
-                                ? Math.min(maxX, stageX + 120 + Math.random() * 160)
-                                : Math.max(minX, stageX - 120 - Math.random() * 160);
-                        }
-                        roamTargetX = clampStageX(candidate);
-                        walkDir = roamTargetX >= stageX ? 1 : -1;
-                        walkSpeed = 48 + Math.random() * 22;
-                        roamPhase = "walk";
-                        roamPhaseTimer = 10;
+                    if (getMaxX() - getMinX() > 40) {
+                        pickNextRoamDestination(roamMode, false);
                     } else {
                         roamPhaseTimer = 6;
                     }
                 }
             } else if (roamPhase === "walk") {
                 const dist = roamTargetX - stageX;
-                if (Math.abs(dist) <= 3 || roamPhaseTimer <= 0) {
+                const distY = targetPerchY - basePerchY;
+                const arrived = !hopActive && Math.abs(dist) <= 4 && Math.abs(distY) <= 4;
+
+                if (arrived || (roamPhaseTimer <= 0 && !hopActive)) {
                     stageX = clampStageX(stageX);
+                    basePerchY = targetPerchY;
+                    stageY = basePerchY;
                     roamPhase = "idle";
                     roamPhaseTimer = 5.5 + Math.random() * 6.5;
+                    hopPhase = 0;
+                    applyWalkerTransform();
                     savePosX();
-                    // Occasional tiny celebratory trick when arriving
-                    if (controller3d && controller3d.ready && Math.random() < 0.25) {
-                        const pMeta = PERSONALITY_META[s.personality] || PERSONALITY_META.coach;
-                        const t = pMeta.tricks[Math.floor(Math.random() * pMeta.tricks.length)];
-                        controller3d.playTrick(t);
+
+                    if (controller3d && controller3d.ready && Math.random() < 0.28) {
+                        if (activeAnimal === "frog") controller3d.playTrick("ribbit");
+                        else if (activeAnimal === "clippy") controller3d.playTrick("clippy_twist");
+                        else {
+                            const pMeta = PERSONALITY_META[getActivePersonality()] || PERSONALITY_META.coach;
+                            const t = pMeta.tricks[Math.floor(Math.random() * pMeta.tricks.length)];
+                            controller3d.playTrick(t);
+                        }
+                    }
+                } else if (isHopper) {
+                    walkingNow = true;
+                    if (!hopActive) {
+                        hopActive = true;
+                        hopElapsed = 0;
+                        hopDuration = activeAnimal === "frog" ? 0.72 : 0.62;
+                        hopStartX = stageX;
+                        hopStartY = stageY;
+                        const maxStep = 76;
+                        const stepX = Math.abs(dist) <= maxStep ? dist : Math.sign(dist) * maxStep;
+                        hopEndX = clampStageX(stageX + stepX);
+                        const remainingHops = Math.max(1, Math.ceil(Math.abs(dist) / maxStep));
+                        hopEndY = remainingHops <= 1 ? targetPerchY : stageY + (targetPerchY - stageY) / remainingHops;
+                        walkDir = hopEndX >= hopStartX ? 1 : -1;
+                    }
+
+                    hopElapsed += dt;
+                    hopPhase = Math.min(1, hopElapsed / hopDuration);
+
+                    if (hopPhase < 0.24) {
+                        stageX = hopStartX;
+                        stageY = hopStartY;
+                    } else if (hopPhase < 0.82) {
+                        const au = (hopPhase - 0.24) / 0.58;
+                        stageX = hopStartX + (hopEndX - hopStartX) * au;
+                        const arcHeight = activeAnimal === "frog" ? 30 : 22;
+                        stageY = hopStartY + (hopEndY - hopStartY) * au + Math.sin(au * Math.PI) * arcHeight;
+                    } else {
+                        if (stageX !== hopEndX) {
+                            spawnFootstepPuff();
+                        }
+                        stageX = hopEndX;
+                        stageY = hopEndY;
+                    }
+
+                    applyWalkerTransform();
+                    updateEdgeAlignment();
+
+                    if (hopPhase >= 1) {
+                        hopActive = false;
+                        hopPhase = 0;
+                        basePerchY = stageY;
                     }
                 } else {
                     walkingNow = true;
                     walkDir = dist >= 0 ? 1 : -1;
                     stageX = clampStageX(stageX + walkDir * walkSpeed * dt);
+                    if (Math.abs(distY) > 1) {
+                        stageY += Math.sign(distY) * Math.min(Math.abs(distY), 38 * dt);
+                        basePerchY = stageY;
+                    }
                     applyWalkerTransform();
                     updateEdgeAlignment();
 
@@ -696,9 +975,9 @@
                     }
                 }
             }
-        } else if (roamPhase === "walk") {
+        } else if (roamPhase === "walk" && !hopActive) {
             roamPhase = "idle";
-            roamPhaseTimer = 3.0;
+            roamPhaseTimer = 2.8;
         }
 
         const btn = document.getElementById("companion-avatar-btn");
@@ -707,12 +986,16 @@
             btn.classList.toggle("walk-left", walkingNow && walkDir < 0);
         }
 
+        updateBubbleVisibility(walkingNow);
+
         if (controller3d && controller3d.ready) {
             controller3d.setMotion({
                 walking: walkingNow,
                 dir: walkDir,
                 speedRatio: walkingNow ? walkSpeed / 70 : 0,
-                airborne: stageY > 4,
+                hopPhase,
+                perched: stageY > 12 && !walkingNow && !isDragging,
+                airborne: stageY > basePerchY + 6 && !hopActive,
                 dragging: isDragging,
                 lookX: pointerLookX,
                 lookY: pointerLookY,
@@ -733,9 +1016,10 @@
         const mood = compState.mood || "happy";
         const nudges = compState.nudges || [];
         const activeNudge = nudges.length > 0 ? nudges[nudgeIndex % nudges.length] : null;
-        const meta = ANIMAL_META[s.animal] || ANIMAL_META.penguin;
-        const pKey = s.personality || "coach";
-        const pMeta = PERSONALITY_META[pKey] || PERSONALITY_META.coach;
+        const activeAnimal = getActiveAnimal();
+        const activePers = getActivePersonality();
+        const meta = ANIMAL_META[activeAnimal] || ANIMAL_META.penguin;
+        const pMeta = PERSONALITY_META[activePers] || PERSONALITY_META.coach;
 
         const pillLayer = document.getElementById("companion-pill-layer");
         const walker = document.getElementById("companion-walker");
@@ -772,7 +1056,7 @@
 
         if (avatarBtn) {
             avatarBtn.className = `companion-avatar-btn mood-${mood}${isUsing3D() ? " is-3d" : ""}`;
-            avatarBtn.title = `${s.name || "Pip"} — ${compState.mood_label || mood} (${pMeta.label})`;
+            avatarBtn.title = `${s.name || "Pip"} (${meta.label}) — ${compState.mood_label || mood} (${pMeta.label})`;
         }
         if (nameTagEl) {
             nameTagEl.textContent = s.name || "Pip";
@@ -793,6 +1077,10 @@
 
         // Speech Bubble
         const bubbleText = customPetQuip || (nudgeIndex === 0 && compState.thought ? compState.thought : (activeNudge && activeNudge.text));
+        if (bubbleText && bubbleText !== lastBubbleText) {
+            lastBubbleText = bubbleText;
+            bubbleShownAt = performance.now();
+        }
         const showBubble = !popoverOpen && !bubbleDismissed && (s.nudges_enabled !== false || customPetQuip) && bubbleText;
 
         if (bubbleLayer) {
@@ -805,14 +1093,16 @@
                     ${(!customPetQuip && activeNudge) ? `
                         <div class="companion-bubble-actions">
                             <a href="${escapeHtml(activeNudge.action_url || "/tasks/")}" class="companion-nudge-link">${escapeHtml(activeNudge.action_label || "Go")} →</a>
+                            ${activeNudge.task_id ? `<button type="button" class="companion-nudge-done" onclick="companionCompleteQuickTask('${escapeHtml(activeNudge.task_id)}')">✓ Done</button>` : ""}
                             ${nudges.length > 1 ? `<button type="button" class="companion-nudge-next" onclick="companionNextNudge()">Next (${(nudgeIndex % nudges.length) + 1}/${nudges.length})</button>` : ""}
+                            <button type="button" class="companion-nudge-next" onclick="companionHopOtherSide()" title="Hop to other side">⇄</button>
                         </div>
                     ` : ""}
                 </div>
             ` : "";
         }
+        updateBubbleVisibility(false);
 
-        // Popover
         if (!popoverOpen) {
             if (popLayer) popLayer.innerHTML = "";
             updateEdgeAlignment();
@@ -835,6 +1125,18 @@
         if (st.sleep_hours) extraChips.push(`😴 ${st.sleep_hours}h`);
         if (st.protein_g) extraChips.push(`🥩 ${st.protein_g}g pro`);
 
+        const quickTasks = compState.quick_tasks || [];
+        const quickActionsHtml = `
+            <div class="comp-quick-actions-bar">
+                <button type="button" class="comp-quick-chip comp-quick-water" onclick="companionQuickWater(16)" ${quickActionBusy ? "disabled" : ""}>💧 +16 oz Water</button>
+                ${quickTasks.map((qt) => `
+                    <button type="button" class="comp-quick-chip" onclick="companionCompleteQuickTask('${escapeHtml(qt.id)}')" ${quickActionBusy ? "disabled" : ""} title="Check off ${escapeHtml(qt.title)}">
+                        ✓ ${escapeHtml(qt.title)}${qt.progress ? ` (${escapeHtml(qt.progress)})` : ""}
+                    </button>
+                `).join("")}
+            </div>
+        `;
+
         const statusBody = `
             ${compState.thought ? `<div class="comp-thought-box">“${escapeHtml(compState.thought)}”</div>` : ""}
             <div class="comp-meter">
@@ -850,6 +1152,7 @@
                 <div class="comp-track"><div class="comp-fill comp-fill-tasks" style="width:${st.task_score_pct || 0}%"></div></div>
             </div>
             ${extraChips.length ? `<div class="comp-context-chips">${extraChips.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</div>` : ""}
+            ${quickActionsHtml}
             ${activeNudge ? `
                 <div class="companion-bubble" style="max-width:100%;border-radius:0.7rem;">
                     <div>${escapeHtml(activeNudge.text)}</div>
@@ -878,7 +1181,7 @@
             <div class="comp-chat-log" id="comp-chat-log">
                 ${chatHistory.length === 0 ? `
                     <div class="comp-chat-empty">
-                        <div>Ask ${escapeHtml(s.name || "me")} (${escapeHtml(pMeta.label)}) about your calorie deficit, recovery, steps, water, or tasks!</div>
+                        <div>Ask ${escapeHtml(s.name || "me")} (${escapeHtml(pMeta.label)}) about your deficit, recovery, 7-day trends, or say "Remember that..." to save a note!</div>
                         <div class="comp-chat-starters">
                             ${quickPrompts.map((q) => `<button type="button" class="comp-starter-chip" onclick="companionAskQuick('${escapeHtml(q)}')">${escapeHtml(q)}</button>`).join("")}
                         </div>
@@ -886,7 +1189,10 @@
                 ` : chatHistory.map((m) => `
                     <div class="comp-chat-msg ${m.role === "user" ? "is-user" : "is-bot"}">
                         ${m.role !== "user" ? `<span class="comp-chat-ava">${meta.emoji}</span>` : ""}
-                        <div class="comp-chat-bubble">${escapeHtml(m.text)}</div>
+                        <div>
+                            <div class="comp-chat-bubble">${escapeHtml(m.text)}</div>
+                            ${m.remembered ? `<div class="comp-chat-mem-note">🧠 Saved to memory: "${escapeHtml(m.remembered)}"</div>` : ""}
+                        </div>
                     </div>
                 `).join("")}
                 ${chatSending ? `
@@ -903,37 +1209,63 @@
             </div>
         `;
 
-        const activePreviewPers = previewPersonality || pKey;
-        const previewMeta = PERSONALITY_META[activePreviewPers] || PERSONALITY_META.coach;
+        const memories = compState.memories || [];
+        const memoryBody = `
+            <div class="comp-pers-preview-desc" style="color:#94a3b8;">
+                Things ${escapeHtml(s.name || "Pip")} remembers across days &amp; conversations (or just say <em>"Remember that..."</em> in Chat).
+            </div>
+            <div class="comp-memory-list">
+                ${memories.length === 0 ? `<div class="comp-chat-empty">No saved memories yet — add a goal, injury note, or preference below!</div>` : memories.slice().reverse().map((m) => `
+                    <div class="comp-memory-item">
+                        <div>
+                            <div class="comp-memory-text">${escapeHtml(m.text)}</div>
+                            ${m.created_at ? `<div class="comp-memory-date">${escapeHtml(m.created_at)}</div>` : ""}
+                        </div>
+                        <button type="button" class="comp-memory-del" onclick="companionDeleteMemory('${escapeHtml(m.id)}')" aria-label="Delete memory">✕</button>
+                    </div>
+                `).join("")}
+            </div>
+            <div class="comp-chat-input-row">
+                <input type="text" id="comp-mem-inp" placeholder="e.g. Left knee sore — bike only this week" maxlength="160" onkeydown="if(event.key==='Enter'){event.preventDefault();companionAddMemory();}" />
+                <button type="button" class="comp-btn comp-btn-primary" onclick="companionAddMemory()">Save</button>
+            </div>
+        `;
+
+        const selectedAnimal = s.animal || "penguin";
+        const selectedPers = previewPersonality || s.personality || "coach";
+        const previewMeta = PERSONALITY_META[selectedPers] || PERSONALITY_META.coach;
         const renderMode = s.render_mode || "3d";
-        const roamMode = s.roam_mode || "roam";
+        const roamMode = s.roam_mode || "sidebars";
+        const hasRandom = selectedAnimal === "random" || (s.personality === "random");
 
         const customizeBody = `
             <div class="comp-form-group">
-                <label>Choose Companion</label>
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <label>Choose Companion</label>
+                    ${hasRandom ? `<button type="button" class="companion-reroll-btn" onclick="companionRerollRandom()">🎲 Reroll Now</button>` : ""}
+                </div>
                 <div class="comp-animal-grid">
                     ${Object.entries(ANIMAL_META).map(([key, info]) => `
-                        <button type="button" class="comp-animal-btn ${s.animal === key ? "active" : ""}" onclick="companionPickAnimal('${key}')">
+                        <button type="button" class="comp-animal-btn ${selectedAnimal === key ? "active" : ""}" onclick="companionPickAnimal('${key}')">
                             ${info.emoji}
                             <span>${info.label}</span>
                         </button>
                     `).join("")}
                 </div>
             </div>
-            <div class="comp-split-toggles">
-                <div class="comp-form-group">
-                    <label>Visual Mode</label>
-                    <div class="comp-seg-row">
-                        <button type="button" class="comp-seg-btn ${renderMode === "3d" ? "active" : ""}" onclick="companionSetRenderMode('3d')">🧊 3D</button>
-                        <button type="button" class="comp-seg-btn ${renderMode === "2d" ? "active" : ""}" onclick="companionSetRenderMode('2d')">🎨 2D</button>
-                    </div>
+            <div class="comp-form-group">
+                <label>Movement</label>
+                <div class="comp-seg-row comp-seg-row-3">
+                    <button type="button" class="comp-seg-btn ${roamMode === "sidebars" ? "active" : ""}" onclick="companionSetRoamMode('sidebars')">🌿 Sidebars</button>
+                    <button type="button" class="comp-seg-btn ${roamMode === "roam" ? "active" : ""}" onclick="companionSetRoamMode('roam')">🚶 Floor</button>
+                    <button type="button" class="comp-seg-btn ${roamMode === "docked" ? "active" : ""}" onclick="companionSetRoamMode('docked')">📌 Dock</button>
                 </div>
-                <div class="comp-form-group">
-                    <label>Movement</label>
-                    <div class="comp-seg-row">
-                        <button type="button" class="comp-seg-btn ${roamMode === "roam" ? "active" : ""}" onclick="companionSetRoamMode('roam')">🚶 Roam</button>
-                        <button type="button" class="comp-seg-btn ${roamMode === "docked" ? "active" : ""}" onclick="companionSetRoamMode('docked')">📌 Dock</button>
-                    </div>
+            </div>
+            <div class="comp-form-group">
+                <label>Visual Mode</label>
+                <div class="comp-seg-row">
+                    <button type="button" class="comp-seg-btn ${renderMode === "3d" ? "active" : ""}" onclick="companionSetRenderMode('3d')">🧊 3D WebGL</button>
+                    <button type="button" class="comp-seg-btn ${renderMode === "2d" ? "active" : ""}" onclick="companionSetRenderMode('2d')">🎨 2D SVG</button>
                 </div>
             </div>
             <div class="comp-form-group">
@@ -944,7 +1276,7 @@
                 <label for="comp-pers-sel">Personality</label>
                 <select id="comp-pers-sel" onchange="companionPreviewPersonality(this.value)">
                     ${Object.entries(PERSONALITY_META).map(([key, info]) => `
-                        <option value="${key}" ${activePreviewPers === key ? "selected" : ""}>${info.emoji} ${info.label}</option>
+                        <option value="${key}" ${selectedPers === key ? "selected" : ""}>${info.emoji} ${info.label}</option>
                     `).join("")}
                 </select>
                 <div class="comp-pers-preview" id="comp-pers-preview">
@@ -965,7 +1297,10 @@
             </div>
         `;
 
-        const activeBody = popoverTab === "chat" ? chatBody : (popoverTab === "customize" ? customizeBody : statusBody);
+        const activeBody =
+            popoverTab === "chat" ? chatBody :
+            popoverTab === "memory" ? memoryBody :
+            popoverTab === "customize" ? customizeBody : statusBody;
 
         if (popLayer) {
             popLayer.innerHTML = `
@@ -978,14 +1313,15 @@
                             ${compState.ai_powered ? `<span class="comp-ai-pill">AI</span>` : ""}
                         </div>
                         <div class="companion-head-actions">
-                            <button type="button" class="companion-head-icon-btn" onclick="companionToggleRoamQuick()" title="${roamMode === "roam" ? "Roaming enabled (click to dock)" : "Docked (click to roam)"}">${roamMode === "roam" ? "🚶" : "📌"}</button>
+                            <button type="button" class="companion-head-icon-btn" onclick="companionHopOtherSide()" title="Hop to other side">⇄</button>
                             <button type="button" class="companion-bubble-close" onclick="companionTogglePopover()" aria-label="Close">✕</button>
                         </div>
                     </div>
                     <div class="companion-pop-tabs">
                         <button type="button" class="companion-pop-tab ${popoverTab === "status" ? "active" : ""}" onclick="companionSwitchPopTab('status')">Status</button>
                         <button type="button" class="companion-pop-tab ${popoverTab === "chat" ? "active" : ""}" onclick="companionSwitchPopTab('chat')">💬 Chat</button>
-                        <button type="button" class="companion-pop-tab ${popoverTab === "customize" ? "active" : ""}" onclick="companionSwitchPopTab('customize')">Customize</button>
+                        <button type="button" class="companion-pop-tab ${popoverTab === "memory" ? "active" : ""}" onclick="companionSwitchPopTab('memory')">🧠${compState.memories_count ? ` (${compState.memories_count})` : ""}</button>
+                        <button type="button" class="companion-pop-tab ${popoverTab === "customize" ? "active" : ""}" onclick="companionSwitchPopTab('customize')">⚙️ Setup</button>
                     </div>
                     <div class="companion-pop-body">
                         ${activeBody}
@@ -1006,8 +1342,11 @@
 
     async function fetchCompanionState(forceRefresh = false) {
         try {
-            const url = forceRefresh ? "/api/companion?refresh=1" : "/api/companion";
-            const resp = await fetch(url);
+            const params = new URLSearchParams();
+            if (forceRefresh) params.set("refresh", "1");
+            params.set("seed", pageSeed);
+            params.set("page", detectPageContext());
+            const resp = await fetch(`/api/companion?${params.toString()}`);
             if (!resp.ok) return;
             const nextState = await resp.json();
             const newDone = nextState && nextState.stats ? Number(nextState.stats.done_today || 0) : null;
@@ -1018,11 +1357,10 @@
             renderCompanion();
 
             if (celebrated && controller3d && controller3d.ready) {
-                controller3d.playTrick("backflip");
+                const activeAnimal = getActiveAnimal();
+                controller3d.playTrick(activeAnimal === "frog" ? "ribbit" : "backflip");
             }
-        } catch (_) {
-            // Non-blocking widget
-        }
+        } catch (_) {}
     }
 
     window.refreshCompanion = fetchCompanionState;
@@ -1034,8 +1372,25 @@
         refreshingAi = false;
         customPetQuip = null;
         bubbleDismissed = false;
+        bubbleShownAt = performance.now();
         nudgeIndex = 0;
         renderCompanion();
+    };
+
+    window.companionRerollRandom = async function () {
+        pageSeed = Math.random().toString(36).slice(2, 10);
+        await fetchCompanionState(false);
+        if (controller3d && controller3d.ready && isUsing3D()) {
+            const a = getActiveAnimal();
+            controller3d.playTrick(a === "frog" ? "ribbit" : a === "clippy" ? "clippy_twist" : "spin");
+        }
+    };
+
+    window.companionHopOtherSide = function () {
+        const roamMode = (compState && compState.settings && compState.settings.roam_mode) || "sidebars";
+        popoverOpen = false;
+        renderCompanion();
+        pickNextRoamDestination(roamMode === "docked" ? "sidebars" : roamMode, true);
     };
 
     window.companionTogglePopover = function () {
@@ -1063,14 +1418,19 @@
         nudgeIndex += 1;
         customPetQuip = null;
         bubbleDismissed = false;
+        bubbleShownAt = performance.now();
         renderCompanion();
     };
 
     window.companionPlayTrick = function () {
-        const s = (compState && compState.settings) || {};
-        const pMeta = PERSONALITY_META[s.personality || "coach"] || PERSONALITY_META.coach;
-        const tricks = pMeta.tricks || ["backflip", "spin"];
-        const chosen = tricks[trickIndex % tricks.length];
+        const activeAnimal = getActiveAnimal();
+        const pMeta = PERSONALITY_META[getActivePersonality()] || PERSONALITY_META.coach;
+        const pool = activeAnimal === "frog"
+            ? ["ribbit", "backflip", "spin"]
+            : activeAnimal === "clippy"
+            ? ["clippy_twist", "spin", "backflip"]
+            : pMeta.tricks;
+        const chosen = pool[trickIndex % pool.length];
         trickIndex += 1;
 
         if (controller3d && controller3d.ready && isUsing3D()) {
@@ -1091,10 +1451,11 @@
         popoverOpen = false;
         previewPersonality = null;
         bubbleDismissed = false;
+        bubbleShownAt = performance.now();
         renderCompanion();
 
         if (controller3d && controller3d.ready && isUsing3D()) {
-            controller3d.playTrick("pet");
+            controller3d.playTrick(getActiveAnimal() === "frog" ? "ribbit" : "pet");
         }
 
         const btn = document.getElementById("companion-avatar-btn");
@@ -1111,15 +1472,93 @@
         }
     };
 
+    window.companionQuickWater = async function (oz = 16) {
+        if (quickActionBusy) return;
+        quickActionBusy = true;
+        renderCompanion();
+        try {
+            const resp = await fetch("/api/companion/quick_water", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ounces: oz, seed: pageSeed, page: detectPageContext() }),
+            });
+            if (resp.ok) {
+                const data = await resp.json();
+                if (data.companion) compState = data.companion;
+                if (controller3d && controller3d.ready && isUsing3D()) {
+                    controller3d.playTrick(getActiveAnimal() === "frog" ? "ribbit" : "pet");
+                }
+            }
+        } catch (_) {}
+        quickActionBusy = false;
+        renderCompanion();
+    };
+
+    window.companionCompleteQuickTask = async function (taskId) {
+        if (!taskId || quickActionBusy) return;
+        quickActionBusy = true;
+        renderCompanion();
+        try {
+            if (typeof window.handleCheckTap === "function") {
+                await window.handleCheckTap(taskId, 1);
+            } else {
+                await fetch(`/tasks/api/tasks/${encodeURIComponent(taskId)}/complete`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ delta: 1 }),
+                });
+            }
+            await fetchCompanionState(false);
+        } catch (_) {}
+        quickActionBusy = false;
+        renderCompanion();
+    };
+
+    window.companionAddMemory = async function () {
+        const inp = document.getElementById("comp-mem-inp");
+        const text = inp ? inp.value.trim() : "";
+        if (text.length < 3) return;
+        try {
+            const resp = await fetch("/api/companion/memory", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ text }),
+            });
+            if (resp.ok) {
+                const data = await resp.json();
+                if (compState) {
+                    compState.memories = data.memories || [];
+                    compState.memories_count = compState.memories.length;
+                }
+                renderCompanion();
+            }
+        } catch (_) {}
+    };
+
+    window.companionDeleteMemory = async function (memId) {
+        try {
+            const resp = await fetch(`/api/companion/memory/${encodeURIComponent(memId)}`, { method: "DELETE" });
+            if (resp.ok) {
+                const data = await resp.json();
+                if (compState) {
+                    compState.memories = data.memories || [];
+                    compState.memories_count = compState.memories.length;
+                }
+                renderCompanion();
+            }
+        } catch (_) {}
+    };
+
     window.companionPickAnimal = async function (animal) {
         if (!compState) return;
         compState.settings.animal = animal;
+        if (animal !== "random") compState.active_animal = animal;
         renderCompanion();
         try {
             const resp = await fetch("/api/companion/settings", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ animal }),
+                body: JSON.stringify({ animal, seed: pageSeed, page: detectPageContext() }),
             });
             if (resp.ok) {
                 compState = await resp.json();
@@ -1136,7 +1575,7 @@
             const resp = await fetch("/api/companion/settings", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ render_mode: renderMode }),
+                body: JSON.stringify({ render_mode: renderMode, seed: pageSeed, page: detectPageContext() }),
             });
             if (resp.ok) {
                 compState = await resp.json();
@@ -1148,23 +1587,24 @@
     window.companionSetRoamMode = async function (roamMode) {
         if (!compState) return;
         compState.settings.roam_mode = roamMode;
+        if (roamMode === "docked") {
+            basePerchY = 0;
+            stageY = 0;
+            hopActive = false;
+            applyWalkerTransform();
+        }
         renderCompanion();
         try {
             const resp = await fetch("/api/companion/settings", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ roam_mode: roamMode }),
+                body: JSON.stringify({ roam_mode: roamMode, seed: pageSeed, page: detectPageContext() }),
             });
             if (resp.ok) {
                 compState = await resp.json();
                 renderCompanion();
             }
         } catch (_) {}
-    };
-
-    window.companionToggleRoamQuick = function () {
-        const cur = (compState && compState.settings && compState.settings.roam_mode) || "roam";
-        window.companionSetRoamMode(cur === "roam" ? "docked" : "roam");
     };
 
     window.companionPreviewPersonality = function (val) {
@@ -1185,7 +1625,7 @@
             const resp = await fetch("/api/companion/settings", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ minimized }),
+                body: JSON.stringify({ minimized, seed: pageSeed, page: detectPageContext() }),
             });
             if (resp.ok) {
                 compState = await resp.json();
@@ -1204,7 +1644,9 @@
             deficit_target: Number((document.getElementById("comp-deficit-inp") || {}).value || 500),
             nudges_enabled: !!(document.getElementById("comp-nudges-chk") || {}).checked,
             render_mode: s.render_mode || "3d",
-            roam_mode: s.roam_mode || "roam",
+            roam_mode: s.roam_mode || "sidebars",
+            seed: pageSeed,
+            page: detectPageContext(),
         };
         try {
             const resp = await fetch("/api/companion/settings", {
@@ -1217,11 +1659,12 @@
                 previewPersonality = null;
                 popoverTab = "status";
                 bubbleDismissed = false;
+                bubbleShownAt = performance.now();
                 customPetQuip = null;
                 nudgeIndex = 0;
                 renderCompanion();
                 if (controller3d && controller3d.ready && isUsing3D()) {
-                    controller3d.playTrick("spin");
+                    controller3d.playTrick(getActiveAnimal() === "frog" ? "ribbit" : "spin");
                 }
             }
         } catch (_) {}
@@ -1255,12 +1698,30 @@
             const resp = await fetch("/api/companion/chat", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ message: msg, history: prevHistory }),
+                body: JSON.stringify({
+                    message: msg,
+                    history: prevHistory,
+                    seed: pageSeed,
+                    page: detectPageContext(),
+                }),
             });
             if (resp.ok) {
                 const data = await resp.json();
-                chatHistory.push({ role: "assistant", text: data.reply || "..." });
+                chatHistory.push({
+                    role: "assistant",
+                    text: data.reply || "...",
+                    remembered: data.remembered || null,
+                });
                 if (data.mood && compState) compState.mood = data.mood;
+                if (data.remembered && compState) {
+                    compState.memories_count = data.memories_count || (compState.memories_count || 0) + 1;
+                    fetch("/api/companion/memory").then((r) => r.ok ? r.json() : null).then((m) => {
+                        if (m && compState) {
+                            compState.memories = m.memories || [];
+                            renderCompanion();
+                        }
+                    }).catch(() => {});
+                }
             } else {
                 chatHistory.push({ role: "assistant", text: "Hmm, I tripped over a wire. Try asking again!" });
             }

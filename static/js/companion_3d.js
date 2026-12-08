@@ -54,6 +54,8 @@
                 speedRatio: 0,
                 airborne: false,
                 dragging: false,
+                perched: false,
+                hopPhase: 0,
                 lookX: 0,
                 lookY: 0,
             };
@@ -80,6 +82,11 @@
             this.eyeRightGroup = null;
             this.propGroup = null;
             this.propOrbitGroup = null;
+            this.frogThroatMesh = null;
+            this.frogTongueMesh = null;
+            this.browLeft = null;
+            this.browRight = null;
+            this.perchMesh = null;
             this.shadowMesh = null;
             this.particles = [];
             this.particleGroup = null;
@@ -139,6 +146,26 @@
                 this.shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
                 this.shadowMesh.position.set(0, 0.02, 0);
                 scene.add(this.shadowMesh);
+
+                // Floating sidebar perch (lily-pad / holo-pad)
+                this.perchMesh = new THREE.Group();
+                const padGeo = new THREE.CylinderGeometry(0.84, 0.78, 0.07, 28, 1, false, 0.28, Math.PI * 2 - 0.56);
+                const padMat = this._mat(0x16a34a, { roughness: 0.45, emissive: 0x052e16, emissiveIntensity: 0.35 });
+                const pad = new THREE.Mesh(padGeo, padMat);
+                pad.position.set(0, -0.02, 0);
+                const rimRing = new THREE.Mesh(
+                    new THREE.TorusGeometry(0.84, 0.022, 8, 32),
+                    this._mat(0x4ade80, { emissive: 0x22c55e, emissiveIntensity: 0.45 })
+                );
+                rimRing.rotation.x = Math.PI / 2;
+                const lotus = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.09, 12, 10),
+                    this._mat(0xf472b6, { roughness: 0.3, emissive: 0xec4899, emissiveIntensity: 0.25 })
+                );
+                lotus.position.set(-0.58, 0.06, 0.28);
+                this.perchMesh.add(pad, rimRing, lotus);
+                this.perchMesh.visible = false;
+                scene.add(this.perchMesh);
 
                 this.particleGroup = new THREE.Group();
                 scene.add(this.particleGroup);
@@ -209,6 +236,8 @@
                 scan: 1.25,
                 zen_float: 1.5,
                 pet: 0.85,
+                ribbit: 0.95,
+                clippy_twist: 1.15,
             };
             const trickName = durations[name] ? name : "backflip";
             this.trick = {
@@ -223,6 +252,8 @@
                 scan: 0x22d3ee,
                 zen_float: 0x34d399,
                 pet: 0xfb7185,
+                ribbit: 0x86efac,
+                clippy_twist: 0xfacc15,
             };
             this._spawnParticleBurst(colorMap[trickName] || 0xfacc15, 7);
         }
@@ -261,6 +292,10 @@
             this.faceGroup = new THREE.Group();
             this.propGroup = new THREE.Group();
             this.propOrbitGroup = new THREE.Group();
+            this.frogThroatMesh = null;
+            this.frogTongueMesh = null;
+            this.browLeft = null;
+            this.browRight = null;
 
             this.pelvisGroup.add(
                 this.headPivot,
@@ -431,34 +466,124 @@
             }
 
             if (animal === "frog") {
-                const green = this._mat(0x22c55e, { roughness: 0.36 });
-                const brightGreen = this._mat(0x4ade80, { roughness: 0.36 });
-                const mint = this._mat(0xbbf7d0, { roughness: 0.45 });
+                const leafGreen = this._mat(0x22c55e, { roughness: 0.34 });
+                const limeGreen = this._mat(0x4ade80, { roughness: 0.34 });
+                const spotGreen = this._mat(0x15803d, { roughness: 0.28 });
+                const creamBelly = this._mat(0xdcfce7, { roughness: 0.45 });
+                const throatCream = this._mat(0xfef9c3, { roughness: 0.42 });
+                const tonguePink = this._mat(0xf43f5e, { roughness: 0.3 });
 
-                addMesh(pelvis, new THREE.SphereGeometry(0.5, 24, 20), green, [0, 0.62, 0], [0, 0, 0], [1.08, 0.94, 0.95]);
-                addMesh(pelvis, new THREE.SphereGeometry(0.4, 20, 18), mint, [0, 0.6, 0.16], [0, 0, 0], [0.95, 0.88, 0.78]);
+                // Wide, squat plump amphibian body seamlessly joined to head
+                addMesh(pelvis, new THREE.SphereGeometry(0.49, 28, 22), leafGreen, [0, 0.54, -0.02], [0.16, 0, 0], [1.18, 0.88, 1.06]);
+                addMesh(pelvis, new THREE.SphereGeometry(0.4, 22, 18), creamBelly, [0, 0.48, 0.16], [0.1, 0, 0], [1.05, 0.8, 0.78]);
 
-                this.headPivot.position.set(0, 1.18, 0.03);
-                addMesh(this.headPivot, new THREE.SphereGeometry(0.46, 26, 20), brightGreen, [0, 0.05, 0], [0, 0, 0], [1.14, 0.82, 0.96]);
-                // Frog eye bumps
-                addMesh(this.headPivot, new THREE.SphereGeometry(0.17, 18, 16), green, [-0.25, 0.36, 0.16]);
-                addMesh(this.headPivot, new THREE.SphereGeometry(0.17, 18, 16), green, [0.25, 0.36, 0.16]);
+                // Dorsal glossy emerald back spots
+                addMesh(pelvis, new THREE.SphereGeometry(0.085, 12, 10), spotGreen, [-0.22, 0.74, -0.34], [0, 0, 0], [1.1, 0.5, 1.2]);
+                addMesh(pelvis, new THREE.SphereGeometry(0.07, 12, 10), spotGreen, [0.24, 0.72, -0.32], [0, 0, 0], [1.1, 0.5, 1.2]);
+                addMesh(pelvis, new THREE.SphereGeometry(0.06, 10, 10), spotGreen, [-0.14, 0.56, -0.44], [0, 0, 0], [1.0, 0.5, 1.1]);
+                addMesh(pelvis, new THREE.SphereGeometry(0.055, 10, 10), spotGreen, [0.16, 0.54, -0.44], [0, 0, 0], [1.0, 0.5, 1.1]);
 
-                this.leftArmPivot.position.set(-0.46, 0.78, 0.04);
-                addMesh(this.leftArmPivot, new THREE.CapsuleGeometry(0.095, 0.26, 8, 12), green, [-0.06, -0.16, 0.02], [0, 0, 0.28]);
+                // Broad rounded tree-frog head
+                this.headPivot.position.set(0, 0.9, 0.06);
+                addMesh(this.headPivot, new THREE.SphereGeometry(0.46, 28, 22), limeGreen, [0, 0.06, 0.04], [0, 0, 0], [1.24, 0.76, 1.02]);
 
-                this.rightArmPivot.position.set(0.46, 0.78, 0.04);
-                addMesh(this.rightArmPivot, new THREE.CapsuleGeometry(0.095, 0.26, 8, 12), green, [0.06, -0.16, 0.02], [0, 0, -0.28]);
+                // Cute snout & nostril bumps
+                addMesh(this.headPivot, new THREE.SphereGeometry(0.032, 10, 8), spotGreen, [-0.09, 0.14, 0.46]);
+                addMesh(this.headPivot, new THREE.SphereGeometry(0.032, 10, 8), spotGreen, [0.09, 0.14, 0.46]);
 
-                this.leftLegPivot.position.set(-0.26, 0.2, 0.04);
-                addMesh(this.leftLegPivot, new THREE.SphereGeometry(0.16, 16, 12), green, [-0.03, -0.09, 0.07], [0, 0, 0], [1.1, 0.46, 1.35]);
+                // Inflatable vocal throat sac
+                this.frogThroatMesh = addMesh(
+                    this.headPivot,
+                    new THREE.SphereGeometry(0.24, 20, 16),
+                    throatCream,
+                    [0, -0.14, 0.3],
+                    [0, 0, 0],
+                    [1.15, 0.65, 0.85]
+                );
 
-                this.rightLegPivot.position.set(0.26, 0.2, 0.04);
-                addMesh(this.rightLegPivot, new THREE.SphereGeometry(0.16, 16, 12), green, [0.03, -0.09, 0.07], [0, 0, 0], [1.1, 0.46, 1.35]);
+                // Retractable pink tongue (hidden until ribbit!)
+                const tongueGrp = new THREE.Group();
+                tongueGrp.position.set(0, -0.02, 0.44);
+                const tStem = addMesh(tongueGrp, new THREE.CapsuleGeometry(0.035, 0.44, 6, 10), tonguePink, [0, 0, 0.24], [Math.PI / 2, 0, 0]);
+                addMesh(tongueGrp, new THREE.SphereGeometry(0.06, 10, 10), tonguePink, [0, 0.02, 0.48]);
+                tongueGrp.scale.set(0.01, 0.01, 0.01);
+                tongueGrp.visible = false;
+                this.headPivot.add(tongueGrp);
+                this.frogTongueMesh = tongueGrp;
 
-                this.faceZ = 0.45;
-                this.faceY = 0.12;
-                this.hatY = 0.45;
+                // Raised periscope eye turrets + upper green eyelid hoods
+                for (const side of [-1, 1]) {
+                    addMesh(this.headPivot, new THREE.SphereGeometry(0.185, 20, 18), leafGreen, [side * 0.27, 0.34, 0.12]);
+                    addMesh(
+                        this.headPivot,
+                        new THREE.SphereGeometry(0.195, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.48),
+                        spotGreen,
+                        [side * 0.27, 0.345, 0.12],
+                        [-0.38, 0, 0]
+                    );
+                }
+
+                // Stout webbed front arms with 3 sticky toe pads
+                for (const [pivot, side] of [[this.leftArmPivot, -1], [this.rightArmPivot, 1]]) {
+                    pivot.position.set(side * 0.4, 0.54, 0.2);
+                    addMesh(pivot, new THREE.CapsuleGeometry(0.085, 0.24, 8, 12), leafGreen, [side * 0.04, -0.16, 0.04], [0.22, 0, side * -0.18]);
+                    addMesh(pivot, new THREE.SphereGeometry(0.09, 12, 10), limeGreen, [side * 0.08, -0.32, 0.1], [0, 0, 0], [1.1, 0.5, 1.25]);
+                    for (const toe of [-0.055, 0, 0.055]) {
+                        addMesh(pivot, new THREE.SphereGeometry(0.036, 8, 8), limeGreen, [side * 0.08 + toe, -0.33, 0.2]);
+                    }
+                }
+
+                // Folded Z-shaped hind hopper legs + 3-toed webbed feet
+                for (const [pivot, side] of [[this.leftLegPivot, -1], [this.rightLegPivot, 1]]) {
+                    pivot.position.set(side * 0.38, 0.32, -0.04);
+                    // Muscular upper thigh angled up-forward
+                    addMesh(pivot, new THREE.CapsuleGeometry(0.125, 0.22, 10, 14), leafGreen, [side * 0.09, 0.04, 0.05], [0.58, side * -0.25, side * -0.28]);
+                    // Folded lower shin
+                    addMesh(pivot, new THREE.CapsuleGeometry(0.085, 0.22, 8, 12), limeGreen, [side * 0.13, -0.11, 0.02], [-0.45, 0, side * 0.12]);
+                    // Wide 3-toed webbed foot
+                    addMesh(pivot, new THREE.SphereGeometry(0.12, 14, 10), limeGreen, [side * 0.13, -0.22, 0.15], [0, 0, 0], [1.2, 0.34, 1.45]);
+                    for (const toe of [-0.075, 0, 0.075]) {
+                        addMesh(pivot, new THREE.CapsuleGeometry(0.022, 0.1, 6, 8), limeGreen, [side * 0.13 + toe, -0.23, 0.24], [Math.PI / 2, 0, -toe * 2.4]);
+                        addMesh(pivot, new THREE.SphereGeometry(0.038, 8, 8), limeGreen, [side * 0.13 + toe * 1.35, -0.225, 0.31]);
+                    }
+                }
+
+                this.faceZ = 0.44;
+                this.faceY = 0.02;
+                this.hatY = 0.42;
+                return;
+            }
+
+            if (animal === "clippy") {
+                const chrome = this._mat(0xe2e8f0, { roughness: 0.16, metalness: 0.82 });
+                const browMat = this._mat(0x0f172a, { roughness: 0.35 });
+
+                // Classic nested bent chrome paperclip loop
+                const pts = [
+                    new THREE.Vector3(-0.12, 0.48, 0),
+                    new THREE.Vector3(-0.14, 1.18, 0.02),
+                    new THREE.Vector3(0.0, 1.38, 0.02),
+                    new THREE.Vector3(0.16, 1.18, 0.02),
+                    new THREE.Vector3(0.24, 0.36, 0.02),
+                    new THREE.Vector3(0.0, 0.08, 0.02),
+                    new THREE.Vector3(-0.26, 0.38, 0.02),
+                    new THREE.Vector3(-0.28, 1.42, 0),
+                    new THREE.Vector3(0.0, 1.72, 0),
+                    new THREE.Vector3(0.32, 1.42, 0),
+                    new THREE.Vector3(0.34, 0.56, -0.02),
+                ];
+                const curve = new THREE.CatmullRomCurve3(pts);
+                const tubeGeo = new THREE.TubeGeometry(curve, 80, 0.055, 16, false);
+                addMesh(pelvis, tubeGeo, chrome);
+
+                this.headPivot.position.set(0, 1.12, 0.06);
+                // Thick floating expressive 3D eyebrows
+                this.browLeft = addMesh(this.headPivot, new THREE.CapsuleGeometry(0.034, 0.16, 6, 10), browMat, [-0.18, 0.34, 0.19], [0, 0, Math.PI / 2 + 0.16]);
+                this.browRight = addMesh(this.headPivot, new THREE.CapsuleGeometry(0.034, 0.16, 6, 10), browMat, [0.18, 0.34, 0.19], [0, 0, Math.PI / 2 - 0.16]);
+
+                this.faceZ = 0.16;
+                this.faceY = 0.06;
+                this.hatY = 0.62;
                 return;
             }
 
@@ -522,41 +647,69 @@
             const mood = this.state.mood;
             const isFrog = animal === "frog";
             const isRobot = animal === "robot";
+            const isClippy = animal === "clippy";
 
             const eyeColor = isRobot ? 0x38bdf8 : 0x0f172a;
             const eyeMat = isRobot
                 ? this._mat(0x38bdf8, { emissive: 0x38bdf8, emissiveIntensity: 0.9 })
-                : this._mat(eyeColor, { roughness: 0.18 });
-            const whiteMat = this._mat(0xffffff, { roughness: 0.2, emissive: isRobot ? 0xe0f2fe : 0x000000, emissiveIntensity: isRobot ? 0.4 : 0 });
-            const blushMat = this._mat(0xfb7185, { roughness: 0.5, transparent: true, opacity: 0.55 });
+                : this._mat(eyeColor, { roughness: 0.16 });
+            const whiteMat = this._mat(isFrog ? 0xfefce8 : 0xffffff, {
+                roughness: 0.18,
+                emissive: isRobot ? 0xe0f2fe : 0x000000,
+                emissiveIntensity: isRobot ? 0.4 : 0,
+            });
+            const blushMat = this._mat(0xfb7185, { roughness: 0.5, transparent: true, opacity: 0.58 });
             const mouthMat = isRobot
                 ? this._mat(0x38bdf8, { emissive: 0x38bdf8, emissiveIntensity: 0.7 })
-                : this._mat(0x0f172a, { roughness: 0.3 });
+                : this._mat(isFrog ? 0x064e3b : 0x0f172a, { roughness: 0.3 });
 
             this.eyeLeftGroup = new THREE.Group();
             this.eyeRightGroup = new THREE.Group();
 
-            const eyeX = isFrog ? 0.25 : 0.17;
-            const eyeY = isFrog ? 0.36 : (this.faceY + 0.06);
-            const eyeZ = isFrog ? 0.31 : this.faceZ;
+            const eyeX = isFrog ? 0.27 : (isClippy ? 0.17 : 0.17);
+            const eyeY = isFrog ? 0.34 : (this.faceY + 0.06);
+            const eyeZ = isFrog ? 0.24 : this.faceZ;
 
             this.eyeLeftGroup.position.set(-eyeX, eyeY, eyeZ);
             this.eyeRightGroup.position.set(eyeX, eyeY, eyeZ);
             this.faceGroup.add(this.eyeLeftGroup, this.eyeRightGroup);
 
             const makeHappyArc = (grp) => {
-                const arc = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.016, 8, 16, Math.PI), eyeMat);
+                const arc = new THREE.Mesh(new THREE.TorusGeometry(isFrog ? 0.075 : 0.055, 0.017, 8, 16, Math.PI), eyeMat);
                 arc.position.y = -0.01;
+                if (isFrog) arc.position.z = 0.06;
                 grp.add(arc);
             };
             const makeTiredArc = (grp) => {
-                const arc = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.015, 8, 16, Math.PI), eyeMat);
+                const arc = new THREE.Mesh(new THREE.TorusGeometry(isFrog ? 0.07 : 0.055, 0.015, 8, 16, Math.PI), eyeMat);
                 arc.rotation.z = Math.PI;
                 arc.position.y = 0.02;
+                if (isFrog) arc.position.z = 0.06;
                 grp.add(arc);
             };
             const makeRoundEye = (grp, radius = 0.058, wide = false) => {
-                if (wide || isFrog) {
+                if (isFrog) {
+                    const scl = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 14), whiteMat);
+                    scl.scale.set(1.0, 1.0, 0.76);
+                    grp.add(scl);
+                    const pup = new THREE.Mesh(new THREE.SphereGeometry(0.064, 14, 12), eyeMat);
+                    pup.scale.set(1.22, wide ? 1.15 : 0.74, 0.65);
+                    pup.position.z = 0.068;
+                    grp.add(pup);
+                    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), whiteMat);
+                    glint.position.set(-0.026, 0.028, 0.105);
+                    grp.add(glint);
+                } else if (isClippy) {
+                    const scl = new THREE.Mesh(new THREE.SphereGeometry(0.128, 16, 14), whiteMat);
+                    scl.scale.set(0.95, 1.15, 0.7);
+                    grp.add(scl);
+                    const pup = new THREE.Mesh(new THREE.SphereGeometry(0.058, 12, 10), eyeMat);
+                    pup.position.set(0, -0.01, 0.075);
+                    grp.add(pup);
+                    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), whiteMat);
+                    glint.position.set(-0.022, 0.024, 0.12);
+                    grp.add(glint);
+                } else if (wide) {
                     const scl = new THREE.Mesh(new THREE.SphereGeometry(radius * 1.45, 14, 12), whiteMat);
                     scl.scale.set(1, 1, 0.6);
                     grp.add(scl);
@@ -589,45 +742,52 @@
                 makeRoundEye(this.eyeRightGroup, 0.058, false);
             }
 
-            // Sad eyebrows
-            if (mood === "sad") {
+            // Sad eyebrows (or Clippy dynamic eyebrow angle)
+            if (isClippy && this.browLeft && this.browRight) {
+                const tilt = mood === "sad" ? -0.32 : mood === "celebrating" ? 0.28 : 0.14;
+                this.browLeft.rotation.z = Math.PI / 2 + tilt;
+                this.browRight.rotation.z = Math.PI / 2 - tilt;
+            } else if (mood === "sad") {
                 for (const side of [-1, 1]) {
                     const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.09, 6, 8), mouthMat);
-                    brow.position.set(side * eyeX, eyeY + 0.09, eyeZ + 0.01);
+                    brow.position.set(side * eyeX, eyeY + 0.11, eyeZ + 0.04);
                     brow.rotation.z = Math.PI / 2 - side * 0.32;
                     this.faceGroup.add(brow);
                 }
             }
 
-            // Rosy cheeks (skip for robot)
-            if (!isRobot && (mood === "happy" || mood === "celebrating" || mood === "overeaten")) {
+            // Rosy cheeks (skip for robot and clippy)
+            if (!isRobot && !isClippy && (mood === "happy" || mood === "celebrating" || mood === "overeaten")) {
                 for (const side of [-1, 1]) {
-                    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.058, 12, 10), blushMat);
-                    cheek.position.set(side * 0.27, this.faceY - 0.03, this.faceZ - 0.02);
+                    const cheek = new THREE.Mesh(new THREE.SphereGeometry(isFrog ? 0.072 : 0.058, 12, 10), blushMat);
+                    cheek.position.set(side * (isFrog ? 0.33 : 0.27), this.faceY + (isFrog ? 0.02 : -0.03), this.faceZ - (isFrog ? 0.05 : 0.02));
                     cheek.scale.set(1.2, 0.8, 0.45);
                     this.faceGroup.add(cheek);
                 }
             }
 
-            // Mouth (skip beak area on penguin unless celebrating/sad)
-            const mouthY = animal === "penguin" ? this.faceY - 0.14 : this.faceY - 0.11;
-            const mouthZ = this.faceZ + (animal === "fox" || animal === "shiba" ? 0.09 : 0.02);
+            // Mouth (skip for penguin and clippy)
+            if (isClippy) return;
+
+            const mouthY = animal === "penguin" ? this.faceY - 0.14 : (isFrog ? this.faceY - 0.03 : this.faceY - 0.11);
+            const mouthZ = this.faceZ + (animal === "fox" || animal === "shiba" ? 0.09 : (isFrog ? 0.04 : 0.02));
+            const mouthRadius = isFrog ? 0.14 : 0.068;
 
             if (mood === "celebrating") {
-                const smile = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.017, 8, 16, Math.PI), mouthMat);
+                const smile = new THREE.Mesh(new THREE.TorusGeometry(mouthRadius * 1.15, 0.018, 8, 18, Math.PI), mouthMat);
                 smile.position.set(0, mouthY + 0.02, mouthZ);
                 smile.rotation.z = Math.PI;
                 this.faceGroup.add(smile);
             } else if (mood === "sad") {
-                const frown = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.015, 8, 16, Math.PI), mouthMat);
+                const frown = new THREE.Mesh(new THREE.TorusGeometry(mouthRadius, 0.015, 8, 18, Math.PI), mouthMat);
                 frown.position.set(0, mouthY - 0.03, mouthZ);
                 this.faceGroup.add(frown);
             } else if (mood === "hungry" || mood === "tired") {
-                const oMouth = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.013, 8, 14), mouthMat);
+                const oMouth = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.013, 8, 14), mouthMat);
                 oMouth.position.set(0, mouthY, mouthZ);
                 this.faceGroup.add(oMouth);
             } else if (animal !== "penguin") {
-                const smile = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.015, 8, 16, Math.PI), mouthMat);
+                const smile = new THREE.Mesh(new THREE.TorusGeometry(mouthRadius, 0.016, 8, 18, Math.PI), mouthMat);
                 smile.position.set(0, mouthY + 0.01, mouthZ);
                 smile.rotation.z = Math.PI;
                 this.faceGroup.add(smile);
@@ -646,26 +806,65 @@
             }
 
             const p = this.state.personality;
-            const eyeY = this.state.animal === "frog" ? 0.36 : (this.faceY + 0.06);
-            const eyeZ = this.state.animal === "frog" ? 0.36 : (this.faceZ + 0.04);
+            const isFrog = this.state.animal === "frog";
+            const isClippy = this.state.animal === "clippy";
+            const eyeY = isFrog ? 0.34 : (this.faceY + 0.06);
+            const eyeZ = isFrog ? 0.34 : (isClippy ? 0.25 : (this.faceZ + 0.04));
+
+            if (p === "clippy") {
+                if (isClippy) {
+                    const noteMat = this._mat(0xfef08a, { roughness: 0.45, emissive: 0xfacc15, emissiveIntensity: 0.2 });
+                    const note = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.02), noteMat);
+                    note.position.set(0.58, 1.15, 0.1);
+                    note.rotation.z = -0.18;
+                    this.propOrbitGroup.add(note);
+                } else {
+                    const clipMat = this._mat(0xe2e8f0, { roughness: 0.2, metalness: 0.8 });
+                    const miniCurve = new THREE.CatmullRomCurve3([
+                        new THREE.Vector3(-0.08, -0.05, 0),
+                        new THREE.Vector3(-0.08, 0.15, 0),
+                        new THREE.Vector3(0.06, 0.15, 0),
+                        new THREE.Vector3(0.06, -0.12, 0),
+                        new THREE.Vector3(-0.12, -0.12, 0),
+                        new THREE.Vector3(-0.12, 0.18, 0),
+                    ]);
+                    const miniClip = new THREE.Mesh(new THREE.TubeGeometry(miniCurve, 28, 0.022, 8, false), clipMat);
+                    miniClip.position.set(0.32, this.hatY + 0.12, 0.05);
+                    miniClip.rotation.z = -0.35;
+                    this.propGroup.add(miniClip);
+                }
+                return;
+            }
 
             if (p === "coach") {
+                if (isClippy) {
+                    const whistle = new THREE.Mesh(
+                        new THREE.CylinderGeometry(0.06, 0.06, 0.12, 14),
+                        this._mat(0xe2e8f0, { roughness: 0.22, metalness: 0.78 })
+                    );
+                    whistle.rotation.z = Math.PI / 2;
+                    whistle.position.set(0, 0.65, 0.28);
+                    this.propOrbitGroup.add(whistle);
+                    return;
+                }
                 // Sporty sweatband + chest whistle
                 const bandMat = this._mat(0xef4444, { roughness: 0.55 });
                 const stripeMat = this._mat(0xf8fafc, { roughness: 0.5 });
-                const band = new THREE.Mesh(new THREE.TorusGeometry(0.41, 0.045, 10, 28), bandMat);
+                const bandRadius = isFrog ? 0.44 : 0.41;
+                const bandY = isFrog ? 0.14 : (this.hatY - 0.2);
+                const band = new THREE.Mesh(new THREE.TorusGeometry(bandRadius, 0.042, 10, 28), bandMat);
                 band.rotation.x = Math.PI / 2 - 0.14;
-                band.position.set(0, this.hatY - 0.2, 0.02);
-                const stripe = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.014, 8, 28), stripeMat);
+                band.position.set(0, bandY, 0.03);
+                const stripe = new THREE.Mesh(new THREE.TorusGeometry(bandRadius + 0.01, 0.013, 8, 28), stripeMat);
                 stripe.rotation.x = Math.PI / 2 - 0.14;
-                stripe.position.set(0, this.hatY - 0.2, 0.02);
+                stripe.position.set(0, bandY, 0.03);
                 this.propGroup.add(band, stripe);
 
                 // Whistle on torso orbit group
                 const silver = this._mat(0xe2e8f0, { roughness: 0.22, metalness: 0.78 });
                 const whistle = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.11, 14), silver);
                 whistle.rotation.z = Math.PI / 2;
-                whistle.position.set(0, 0.85, 0.5);
+                whistle.position.set(0, isFrog ? 0.62 : 0.85, isFrog ? 0.52 : 0.5);
                 this.propOrbitGroup.add(whistle);
                 return;
             }
@@ -673,9 +872,9 @@
             if (p === "scientist") {
                 // Smart glasses + glowing cyan holographic data ring
                 const frameMat = this._mat(0x38bdf8, { roughness: 0.22, metalness: 0.6, emissive: 0x0284c7, emissiveIntensity: 0.35 });
-                const ex = this.state.animal === "frog" ? 0.25 : 0.17;
+                const ex = isFrog ? 0.27 : 0.17;
                 for (const side of [-1, 1]) {
-                    const lens = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.015, 8, 20), frameMat);
+                    const lens = new THREE.Mesh(new THREE.TorusGeometry(isFrog ? 0.125 : 0.095, 0.015, 8, 20), frameMat);
                     lens.position.set(side * ex, eyeY, eyeZ + 0.02);
                     this.propGroup.add(lens);
                 }
@@ -891,20 +1090,49 @@
                 } else if (name === "pet") {
                     trickY = Math.abs(Math.sin(u * Math.PI * 2)) * 0.32;
                     trickRoll = Math.sin(u * Math.PI * 4) * 0.18;
+                } else if (name === "ribbit") {
+                    trickY = Math.sin(u * Math.PI) * 0.38;
+                    if (this.frogThroatMesh) {
+                        const puff = 1 + Math.sin(u * Math.PI) * 0.55;
+                        this.frogThroatMesh.scale.set(1.15 * puff, 0.65 * puff, 0.85 * puff);
+                    }
+                    if (this.frogTongueMesh) {
+                        if (u > 0.2 && u < 0.72) {
+                            const tu = Math.sin(((u - 0.2) / 0.52) * Math.PI);
+                            this.frogTongueMesh.visible = true;
+                            this.frogTongueMesh.scale.set(1, 1, Math.max(0.05, tu));
+                        } else {
+                            this.frogTongueMesh.visible = false;
+                        }
+                    }
+                } else if (name === "clippy_twist") {
+                    if (u < 0.22) {
+                        const c = u / 0.22;
+                        trickScale = [1 + 0.15 * c, 1 - 0.24 * c, 1 + 0.15 * c];
+                    } else {
+                        const f = (u - 0.22) / 0.78;
+                        trickY = Math.sin(f * Math.PI) * 0.65;
+                        trickYaw = f * Math.PI * 4;
+                        trickScale = [0.95, 1.12, 0.95];
+                    }
                 }
 
                 if (u >= 1) {
                     this.trick = null;
                     if (this.propOrbitGroup) this.propOrbitGroup.scale.setScalar(1);
+                    if (this.frogTongueMesh) {
+                        this.frogTongueMesh.visible = false;
+                        this.frogTongueMesh.scale.set(0.01, 0.01, 0.01);
+                    }
                 }
             }
 
             // Target body yaw (turn in 3D when walking, face user when stopped)
-            const targetYaw = this.motion.walking ? (this.motion.dir >= 0 ? 0.68 : -0.68) : 0;
-            this.currentYaw += (targetYaw - this.currentYaw) * Math.min(1, dt * 8.5);
+            const targetYaw = this.motion.walking ? (this.motion.dir >= 0 ? 0.72 : -0.72) : 0;
+            this.currentYaw += (targetYaw - this.currentYaw) * Math.min(1, dt * 9.5);
             this.characterRoot.rotation.y = this.currentYaw + trickYaw;
 
-            // Walking vs Idle limb animation
+            // Walking vs Hopping vs Idle limb animation
             let bodyY = 0;
             let bodyLean = 0;
             let leftLegRot = 0;
@@ -913,6 +1141,7 @@
             let rightArmRotZ = 0;
             let leftArmRotX = 0;
             let rightArmRotX = 0;
+            let walkScale = [1, 1, 1];
             let tailYaw = Math.sin(this.idleTime * 3.2) * 0.18;
 
             if (this.motion.dragging || this.motion.airborne) {
@@ -923,15 +1152,47 @@
                 rightArmRotZ = 0.7 - flail * 0.25;
                 bodyY = 0.08;
             } else if (this.motion.walking) {
-                this.walkPhase += dt * (8.5 + (this.motion.speedRatio || 0.7) * 3.5);
-                const stride = Math.sin(this.walkPhase);
-                bodyY = Math.abs(Math.cos(this.walkPhase)) * 0.09;
-                bodyLean = 0.1;
-                leftLegRot = stride * 0.62;
-                rightLegRot = -stride * 0.62;
-                leftArmRotX = -stride * 0.55;
-                rightArmRotX = stride * 0.55;
-                tailYaw = Math.sin(this.walkPhase * 1.2) * 0.32;
+                if (this.state.animal === "frog") {
+                    const p = this.motion.hopPhase || 0;
+                    if (p < 0.24) {
+                        const cu = p / 0.24;
+                        walkScale = [1 + 0.14 * cu, 1 - 0.18 * cu, 1 + 0.08 * cu];
+                        bodyY = -0.05 * cu;
+                        bodyLean = 0.14 * cu;
+                        leftLegRot = -0.22 * cu;
+                        rightLegRot = -0.22 * cu;
+                    } else if (p < 0.82) {
+                        const au = (p - 0.24) / 0.58;
+                        const arc = Math.sin(au * Math.PI);
+                        walkScale = [0.93, 1 + 0.12 * arc, 0.95];
+                        bodyY = arc * 0.24;
+                        bodyLean = 0.3 - au * 0.46;
+                        leftLegRot = arc * 1.18;
+                        rightLegRot = arc * 1.18;
+                        leftArmRotX = -0.78 * arc;
+                        rightArmRotX = -0.78 * arc;
+                    } else {
+                        const lu = (p - 0.82) / 0.18;
+                        const sq = Math.sin(lu * Math.PI);
+                        walkScale = [1 + 0.1 * sq, 1 - 0.12 * sq, 1 + 0.06 * sq];
+                    }
+                } else if (this.state.animal === "clippy") {
+                    const p = this.motion.hopPhase || 0;
+                    const bounce = Math.sin(p * Math.PI);
+                    walkScale = [1 - 0.08 * bounce, 0.86 + 0.24 * bounce, 1 - 0.08 * bounce];
+                    bodyY = bounce * 0.22;
+                    bodyLean = Math.sin(p * Math.PI * 2) * 0.16;
+                } else {
+                    this.walkPhase += dt * (8.5 + (this.motion.speedRatio || 0.7) * 3.5);
+                    const stride = Math.sin(this.walkPhase);
+                    bodyY = Math.abs(Math.cos(this.walkPhase)) * 0.09;
+                    bodyLean = 0.1;
+                    leftLegRot = stride * 0.62;
+                    rightLegRot = -stride * 0.62;
+                    leftArmRotX = -stride * 0.55;
+                    rightArmRotX = stride * 0.55;
+                    tailYaw = Math.sin(this.walkPhase * 1.2) * 0.32;
+                }
             } else {
                 // Mood-aware idle motion
                 const m = this.state.mood;
@@ -959,6 +1220,17 @@
                 }
             }
 
+            if (this.frogThroatMesh && (!this.trick || this.trick.name !== "ribbit")) {
+                const throatPulse = 1 + Math.sin(this.idleTime * 4.2) * 0.12;
+                this.frogThroatMesh.scale.set(1.15 * throatPulse, 0.65 * throatPulse, 0.85 * throatPulse);
+            }
+
+            if (this.browLeft && this.browRight) {
+                const browBob = Math.sin(this.idleTime * 3.2) * 0.015;
+                this.browLeft.position.y = 0.34 + browBob;
+                this.browRight.position.y = 0.34 - browBob * 0.5;
+            }
+
             if (trickArmPose !== null) {
                 leftArmRotZ = trickArmPose;
                 rightArmRotZ = -trickArmPose;
@@ -968,9 +1240,9 @@
             this.pelvisGroup.rotation.x = bodyLean + trickPitch;
             this.pelvisGroup.rotation.z = trickRoll;
             this.pelvisGroup.scale.set(
-                (this.state.mood === "overeaten" ? 1.12 : 1) * trickScale[0],
-                (this.state.mood === "overeaten" ? 0.95 : 1) * trickScale[1],
-                (this.state.mood === "overeaten" ? 1.12 : 1) * trickScale[2]
+                (this.state.mood === "overeaten" ? 1.12 : 1) * trickScale[0] * walkScale[0],
+                (this.state.mood === "overeaten" ? 0.95 : 1) * trickScale[1] * walkScale[1],
+                (this.state.mood === "overeaten" ? 1.12 : 1) * trickScale[2] * walkScale[2]
             );
 
             this.leftLegPivot.rotation.x = leftLegRot;
@@ -999,11 +1271,17 @@
                 this.propGroup.rotation.y = Math.sin(this.idleTime * 1.8) * 0.25;
             }
 
-            // Dynamic shadow under feet
+            // Dynamic shadow & sidebar lily-pad perch under feet
             if (this.shadowMesh) {
                 const heightFactor = Math.max(0.25, 1 - (bodyY + trickY) * 0.45);
                 this.shadowMesh.scale.setScalar(heightFactor);
                 this.shadowMesh.material.opacity = 0.34 * heightFactor;
+            }
+            if (this.perchMesh) {
+                this.perchMesh.visible = !!(this.motion.perched && !this.motion.dragging);
+                if (this.perchMesh.visible) {
+                    this.perchMesh.rotation.y = Math.sin(this.idleTime * 0.8) * 0.08;
+                }
             }
 
             // Step floating burst particles
