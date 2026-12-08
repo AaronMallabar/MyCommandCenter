@@ -182,9 +182,22 @@
         return data;
     }
 
+    let garminSyncPollScheduled = false;
+
     async function loadState() {
         appState = await apiFetch("/tasks/api/state");
         renderAll();
+        if (appState && appState.garmin_syncing && !garminSyncPollScheduled) {
+            garminSyncPollScheduled = true;
+            setTimeout(async () => {
+                try {
+                    appState = await apiFetch("/tasks/api/state");
+                    renderAll();
+                } catch (e) {
+                    // Ignore transient background refresh errors
+                }
+            }, 6000);
+        }
     }
 
     function renderAll() {

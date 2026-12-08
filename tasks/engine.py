@@ -933,6 +933,12 @@ def _count_garmin_week_workouts(today):
     if not ACTIVITIES_DIR or not os.path.isdir(ACTIVITIES_DIR):
         return 0, 0
 
+    try:
+        from fitness.garmin_client import is_cycling_activity, is_running_activity
+    except Exception:
+        is_cycling_activity = None
+        is_running_activity = None
+
     month_keys = {today.strftime("%Y-%m"), week_start.strftime("%Y-%m")}
     for mk in month_keys:
         fpath = os.path.join(ACTIVITIES_DIR, f"{mk}.json")
@@ -953,11 +959,20 @@ def _count_garmin_week_workouts(today):
                     aid = str(act.get("activityId") or act.get("startTimeLocal") or f"{d_str}_{act.get('activityName', '')}")
                     at = act.get("activityType")
                     tk = str(at.get("typeKey", "") if isinstance(at, dict) else (at or "")).lower()
-                    an = str(act.get("activityName", "")).lower()
-                    if any(k in tk for k in ("running", "run", "treadmill", "trail")) or "run" in an:
-                        runs.add(aid)
-                    elif any(k in tk for k in ("cycling", "cycl", "bike", "biking", "virtual_ride", "indoor_cycling")) or any(k in an for k in ("ride", "cycling", "bike", "zwift")):
+                    if any(k in tk for k in ("cycling", "cycl", "bike", "biking", "virtual_ride", "indoor_cycling")):
                         rides.add(aid)
+                    elif any(k in tk for k in ("running", "run", "treadmill", "trail_running")):
+                        runs.add(aid)
+                    elif is_cycling_activity and is_cycling_activity(act):
+                        rides.add(aid)
+                    elif is_running_activity and is_running_activity(act):
+                        runs.add(aid)
+                    else:
+                        an = str(act.get("activityName", "")).lower()
+                        if any(k in an for k in ("ride", "cycling", "bike", "zwift", "peloton", "trainerroad")):
+                            rides.add(aid)
+                        elif re.search(r"\b(run|running|jog|treadmill)\b", an):
+                            runs.add(aid)
         except Exception:
             continue
 
@@ -1165,8 +1180,11 @@ def sync_external_habit_progress(tasks, completions, today):
                 "label": f"{runs_week} run{'s' if runs_week != 1 else ''}/wk",
                 "met": runs_week >= w_target,
             }
-            if can_mutate and stype == "weekly_target" and runs_week > 0:
-                changed = _apply_auto_weekly_progress(t, completions, today, runs_week, week_counts_map.get(tid, 0), "garmin") or changed
+            if can_mutate:
+                if stype == "weekly_target" and runs_week > 0:
+                    changed = _apply_auto_weekly_progress(t, completions, today, runs_week, week_counts_map.get(tid, 0), "garmin") or changed
+                elif stype != "weekly_target" and runs_week >= w_target:
+                    changed = _apply_auto_daily_progress(t, completions, today, tpd, "garmin") or changed
 
         elif kind == "bike":
             w_target = max(1, int(t.get("weekly_target", 1) or 1))
@@ -1175,8 +1193,11 @@ def sync_external_habit_progress(tasks, completions, today):
                 "label": f"{rides_week} ride{'s' if rides_week != 1 else ''}/wk",
                 "met": rides_week >= w_target,
             }
-            if can_mutate and stype == "weekly_target" and rides_week > 0:
-                changed = _apply_auto_weekly_progress(t, completions, today, rides_week, week_counts_map.get(tid, 0), "garmin") or changed
+            if can_mutate:
+                if stype == "weekly_target" and rides_week > 0:
+                    changed = _apply_auto_weekly_progress(t, completions, today, rides_week, week_counts_map.get(tid, 0), "garmin") or changed
+                elif stype != "weekly_target" and rides_week >= w_target:
+                    changed = _apply_auto_daily_progress(t, completions, today, tpd, "garmin") or changed
 
         elif kind == "run_and_bike":
             both_met = runs_week >= 1 and rides_week >= 1

@@ -1,4 +1,7 @@
 import logging
+import os
+import threading
+import time
 from flask import jsonify, render_template, request
 
 from core import login_required
@@ -13,10 +16,41 @@ def index():
     return render_template("tasks/index.html")
 
 
+def _maybe_trigger_garmin_sync():
+    """Kick off a non-blocking Garmin background sync if cache is stale and credentials are configured."""
+    try:
+        if not os.getenv("GARMIN_EMAIL") or not os.getenv("GARMIN_PASSWORD"):
+            return False
+        from fitness import garmin_client as gc
+        if gc.GarminSyncManager.is_dashboard_syncing():
+            return True
+        last_sync_info = gc.GarminPersistence.get_last_sync_info()
+        last_ts = last_sync_info.get("timestamp", 0) or 0
+        if time.time() - last_ts <= 120:
+            return False
+
+        def _bg():
+            try:
+                mgr = gc.get_sync_manager()
+                if mgr and mgr.client is not None:
+                    mgr.trigger_dashboard_sync()
+            except Exception as exc:
+                logger.debug(f"Tasks Garmin background sync skipped: {exc}")
+
+        threading.Thread(target=_bg, daemon=True).start()
+        return True
+    except Exception as exc:
+        logger.debug(f"Tasks Garmin sync check skipped: {exc}")
+        return False
+
+
 @tasks_bp.route("/api/state", methods=["GET"])
 @login_required
 def api_state():
-    return jsonify(engine.get_full_state())
+    garmin_syncing = _maybe_trigger_garmin_sync()
+    state = engine.get_full_state()
+    state["garmin_syncing"] = garmin_syncing
+    return jsonify(state)
 
 
 @tasks_bp.route("/api/tasks", methods=["POST"])
