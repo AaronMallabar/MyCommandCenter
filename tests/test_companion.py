@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import app as main_app
 from companion import engine as companion_engine
+from companion import history_tools
 
 
 class CompanionTests(unittest.TestCase):
@@ -19,11 +20,17 @@ class CompanionTests(unittest.TestCase):
         self.orig_cache_file = companion_engine.AI_CACHE_FILE
         self.orig_memory_file = companion_engine.MEMORY_FILE
         self.orig_garmin_dir = companion_engine.GARMIN_CACHE_DIR
+        self.orig_food_logs = companion_engine.FOOD_LOGS_FILE
+        self.orig_tasks_dir = companion_engine.TASKS_CACHE_DIR
+        self.orig_newspaper_dir = companion_engine.NEWSPAPER_CACHE_DIR
 
         companion_engine.SETTINGS_FILE = os.path.join(self.tmpdir.name, "settings.json")
         companion_engine.AI_CACHE_FILE = os.path.join(self.tmpdir.name, "ai_cache.json")
         companion_engine.MEMORY_FILE = os.path.join(self.tmpdir.name, "memory.json")
         companion_engine.GARMIN_CACHE_DIR = os.path.join(self.tmpdir.name, "garmin_cache")
+        companion_engine.FOOD_LOGS_FILE = os.path.join(self.tmpdir.name, "food_logs.json")
+        companion_engine.TASKS_CACHE_DIR = os.path.join(self.tmpdir.name, "tasks")
+        companion_engine.NEWSPAPER_CACHE_DIR = os.path.join(self.tmpdir.name, "newspaper")
 
         self.client = main_app.app.test_client()
         with self.client.session_transaction() as sess:
@@ -34,6 +41,9 @@ class CompanionTests(unittest.TestCase):
         companion_engine.AI_CACHE_FILE = self.orig_cache_file
         companion_engine.MEMORY_FILE = self.orig_memory_file
         companion_engine.GARMIN_CACHE_DIR = self.orig_garmin_dir
+        companion_engine.FOOD_LOGS_FILE = self.orig_food_logs
+        companion_engine.TASKS_CACHE_DIR = self.orig_tasks_dir
+        companion_engine.NEWSPAPER_CACHE_DIR = self.orig_newspaper_dir
         self.tmpdir.cleanup()
 
     def test_settings_validation_all_personalities_animals_and_modes(self):
@@ -251,15 +261,207 @@ class CompanionTests(unittest.TestCase):
                 self.assertTrue(data["reply"])
                 self.assertFalse(data["ai_powered"])
 
-    def test_templates_include_v6_companion_assets(self):
+    def test_templates_include_v7_companion_assets(self):
         for route in ("/", "/fitness", "/newspaper/", "/tasks/"):
             with self.subTest(route=route):
                 resp = self.client.get(route)
                 self.assertEqual(resp.status_code, 200)
                 html = resp.get_data(as_text=True)
-                self.assertIn("css/companion.css?v=6", html)
-                self.assertIn("js/companion_3d.js?v=6", html)
-                self.assertIn("js/companion.js?v=6", html)
+                self.assertIn("css/companion.css?v=7", html)
+                self.assertIn("js/companion_3d.js?v=7", html)
+                self.assertIn("js/companion.js?v=7", html)
+
+    def _seed_sample_history(self):
+        garmin_dir = companion_engine.GARMIN_CACHE_DIR
+        acts_dir = os.path.join(garmin_dir, "activities")
+        weight_dir = os.path.join(garmin_dir, "weight")
+        os.makedirs(acts_dir, exist_ok=True)
+        os.makedirs(weight_dir, exist_ok=True)
+
+        with open(os.path.join(garmin_dir, "excluded_activities.json"), "w", encoding="utf-8") as f:
+            json.dump(["999"], f)
+
+        with open(os.path.join(acts_dir, "2026-10.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "2026-10-12": [
+                    {
+                        "activityId": 101,
+                        "activityName": "October Gravel Ride",
+                        "activityType": {"typeKey": "cycling"},
+                        "startTimeLocal": "2026-10-12 08:00:00",
+                        "distance": 32186.9,
+                        "duration": 3600,
+                        "elevationGain": 304.8,
+                        "calories": 850,
+                        "averageHR": 148,
+                        "averagePower": 225,
+                    },
+                    {
+                        "activityId": 999,
+                        "activityName": "Excluded Duplicate Ride",
+                        "activityType": {"typeKey": "cycling"},
+                        "startTimeLocal": "2026-10-12 09:00:00",
+                        "distance": 50000,
+                        "duration": 5000,
+                    },
+                ],
+            }, f)
+
+        with open(os.path.join(acts_dir, "2026-11.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "2026-11-20": [
+                    {
+                        "activityId": 102,
+                        "activityName": "Turkey Trot 5K",
+                        "activityType": {"typeKey": "running"},
+                        "startTimeLocal": "2026-11-20 08:30:00",
+                        "distance": 5000.0,
+                        "duration": 1320,
+                        "elevationGain": 40.0,
+                        "calories": 380,
+                        "averageHR": 165,
+                    }
+                ]
+            }, f)
+
+        with open(os.path.join(garmin_dir, "personal_bests_details.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "101": {"power": {"1200": {"value": 268}, "5": {"value": 640}}, "pace": {}, "is_bike": True},
+                "102": {"power": {}, "pace": {"5k": {"value": 1315}, "1mi": {"value": 405}}, "is_run": True},
+            }, f)
+
+        with open(os.path.join(weight_dir, "2026-11.json"), "w", encoding="utf-8") as f:
+            json.dump({f"2026-11-{d:02d}": {"weight": 80000 - d * 100} for d in range(1, 26)}, f)
+
+        with open(companion_engine.FOOD_LOGS_FILE, "w", encoding="utf-8") as f:
+            json.dump([
+                {"date": "2026-11-18", "name": "Salmon Bowl", "calories": 650, "protein_g": 45},
+                {"date": "2026-11-19", "name": "Chicken Burrito", "calories": 720, "protein_g": 52},
+            ], f)
+
+        os.makedirs(companion_engine.TASKS_CACHE_DIR, exist_ok=True)
+        with open(os.path.join(companion_engine.TASKS_CACHE_DIR, "tasks.json"), "w", encoding="utf-8") as f:
+            json.dump([
+                {
+                    "id": "ch1",
+                    "title": "Change furnace filter",
+                    "section": "house",
+                    "status": "active",
+                    "last_completed_date": "2026-11-01",
+                    "total_completions": 4,
+                    "streak": 4,
+                    "best_streak": 4,
+                }
+            ], f)
+        with open(os.path.join(companion_engine.TASKS_CACHE_DIR, "completions.json"), "w", encoding="utf-8") as f:
+            json.dump({"2026-11-01": {"counts": {"ch1": 1}, "points": 25, "completed_count": 1}}, f)
+
+        ed_dir = os.path.join(companion_engine.NEWSPAPER_CACHE_DIR, "editions")
+        os.makedirs(ed_dir, exist_ok=True)
+        with open(os.path.join(ed_dir, "2026-11-20.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "date": "2026-11-20",
+                "lead_story": {"headline": "Clean Fusion Milestone", "summary": "Net energy gain repeated."},
+                "morning_briefing": ["Fusion milestone confirmed"],
+                "deep_dives": [{"title": "Battery Chemistry 2026"}],
+            }, f)
+
+    def test_all_six_history_tools_and_security_guardrails(self):
+        self._seed_sample_history()
+        dirs = companion_engine._get_history_dirs()
+        today = date(2026, 12, 8)
+
+        # 1. Workouts (>45d triggers monthly rollup, excludes id 999)
+        wk = history_tools.query_workouts({"start_date": "2026-10-01", "end_date": "2026-12-08"}, dirs, today)
+        self.assertEqual(wk["total_workouts"], 2)
+        self.assertIn("monthly_rollup", wk)
+        self.assertAlmostEqual(wk["total_distance_mi"], 23.1, places=1)
+
+        # 2. Personal bests
+        pbs = history_tools.query_personal_bests({"period": "lifetime", "sport": "all"}, dirs, today)
+        self.assertEqual(pbs["run"]["fastest_5k"]["time"], "21:55")
+        self.assertEqual(pbs["bike"]["power_curve_watts"]["20m"]["watts"], 268)
+
+        # 3. Health history (>21d uses trend_buckets)
+        hlth = history_tools.query_health_history({"metric": "weight", "start_date": "2026-11-01", "end_date": "2026-12-08"}, dirs, today)
+        self.assertEqual(hlth["days_with_data"], 25)
+        self.assertIn("trend_buckets", hlth)
+        self.assertLess(hlth["net_change"], 0)
+
+        # 4. Nutrition history (range + keyword search)
+        nut_kw = history_tools.query_nutrition_history({"start_date": "2026-11-01", "end_date": "2026-12-08", "food_keyword": "salmon"}, dirs, today)
+        self.assertEqual(nut_kw["total_occurrences"], 1)
+        self.assertEqual(nut_kw["last_eaten_date"], "2026-11-18")
+
+        # 5. Task history
+        tsk = history_tools.query_task_history({"keyword": "furnace", "start_date": "2026-10-01", "end_date": "2026-12-08"}, dirs, today)
+        self.assertEqual(tsk["matching_tasks"][0]["last_completed_date"], "2026-11-01")
+
+        # 6. Newspaper archive + path traversal protection
+        np_ok = history_tools.query_newspaper_archive({"date_str": "2026-11-20"}, dirs, today)
+        self.assertTrue(np_ok["found"])
+        self.assertEqual(np_ok["edition"]["lead_headline"], "Clean Fusion Milestone")
+
+        np_bad = history_tools.query_newspaper_archive({"date_str": "../../.env"}, dirs, today)
+        self.assertIn("error", np_bad)
+
+        # Dispatcher caps at 3 calls and ignores unknown tools
+        results, labels = history_tools.execute_history_tool_calls(
+            [
+                {"tool": "read_env_secret", "args": {}},
+                {"tool": "query_personal_bests", "args": {}},
+                {"tool": "query_workouts", "args": {}},
+                {"tool": "query_task_history", "args": {"keyword": "furnace"}},
+                {"tool": "query_nutrition_history", "args": {}},
+            ],
+            dirs,
+            today,
+        )
+        self.assertEqual(len(results), 3)
+        self.assertEqual(labels, ["Personal Bests", "Workouts", "Task History"])
+
+    def test_chat_one_hop_vs_two_hop_tool_routing(self):
+        self._seed_sample_history()
+        from newspaper import engine as np_engine
+
+        # 1-hop fast path (everyday question)
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False):
+            with mock.patch.object(
+                np_engine,
+                "_call_gemini_json",
+                return_value=({"reply": "Your deficit is right on pace today!", "mood": "happy", "remember": None}, "mock"),
+            ) as mock_call:
+                resp = self.client.post("/api/companion/chat", json={"message": "How is my deficit today?", "history": []})
+                self.assertEqual(resp.status_code, 200)
+                data = resp.get_json()
+                self.assertEqual(mock_call.call_count, 1)
+                self.assertEqual(data["looked_up"], [])
+                self.assertEqual(data["reply"], "Your deficit is right on pace today!")
+
+        # 2-hop lookup path (historical question)
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False):
+            with mock.patch.object(
+                np_engine,
+                "_call_gemini_json",
+                side_effect=[
+                    ({"tool_calls": [{"tool": "query_task_history", "args": {"keyword": "furnace"}}]}, "mock"),
+                    ({"reply": "You last changed the furnace filter on 2026-11-01.", "mood": "happy", "remember": None}, "mock"),
+                ],
+            ) as mock_call:
+                resp = self.client.post("/api/companion/chat", json={"message": "When did I last change the furnace filter?", "history": []})
+                self.assertEqual(resp.status_code, 200)
+                data = resp.get_json()
+                self.assertEqual(mock_call.call_count, 2)
+                self.assertEqual(data["looked_up"], ["Task History"])
+                self.assertIn("2026-11-01", data["reply"])
+
+        # Offline fallback historical lookup
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            resp = self.client.post("/api/companion/chat", json={"message": "When did I last change the furnace filter?", "history": []})
+            self.assertEqual(resp.status_code, 200)
+            data = resp.get_json()
+            self.assertEqual(data["looked_up"], ["Task History"])
+            self.assertIn("2026-11-01", data["reply"])
 
 
 if __name__ == "__main__":

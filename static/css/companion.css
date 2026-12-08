@@ -1033,6 +1033,13 @@
     opacity: 0.92;
 }
 
+.comp-chat-lookup-note {
+    margin-top: 0.2rem;
+    font-size: 0.67rem;
+    color: #7dd3fc;
+    opacity: 0.92;
+}
+
 .comp-memory-list {
     display: flex;
     flex-direction: column;

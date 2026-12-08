@@ -138,7 +138,7 @@
             desc: "Grounded, steady, practical encouragement. Real next plays without cheesy hype or harshness.",
             sample: "Strong effort today. Lock in 30g protein and knock out one key task before wrapping up.",
             tricks: ["jumping_jacks", "backflip", "spin"],
-            starters: ["What's my best next play?", "How's my recovery & fuel?", "Game plan for tonight?", "What context do you have?"],
+            starters: ["What's my best next play?", "How's my recovery & fuel?", "What are my running & bike PBs?", "What context do you have?"],
         },
         scientist: {
             emoji: "🧪",
@@ -147,7 +147,7 @@
             desc: "Quantified-self n=1 analyst. Cites exact ratios, calorie deltas, HRV, and highest-ROI interventions.",
             sample: "Deficit is -480 kcal (-20 vs target), protein density 42g/1k kcal. +16 oz water raises adherence.",
             tricks: ["scan", "spin", "backflip"],
-            starters: ["Run my daily telemetry", "How's my deficit & protein?", "What's the highest-ROI move?", "Summarize my 7-day trends"],
+            starters: ["Run my daily telemetry", "How's my deficit & protein?", "Compare my workouts last 30d", "Summarize my 7-day trends"],
         },
         strategist: {
             emoji: "🧭",
@@ -1191,6 +1191,7 @@
                         ${m.role !== "user" ? `<span class="comp-chat-ava">${meta.emoji}</span>` : ""}
                         <div>
                             <div class="comp-chat-bubble">${escapeHtml(m.text)}</div>
+                            ${m.looked_up && m.looked_up.length ? `<div class="comp-chat-lookup-note">🔍 Looked up: ${escapeHtml(m.looked_up.join(" · "))}</div>` : ""}
                             ${m.remembered ? `<div class="comp-chat-mem-note">🧠 Saved to memory: "${escapeHtml(m.remembered)}"</div>` : ""}
                         </div>
                     </div>
@@ -1711,6 +1712,7 @@
                     role: "assistant",
                     text: data.reply || "...",
                     remembered: data.remembered || null,
+                    looked_up: Array.isArray(data.looked_up) && data.looked_up.length ? data.looked_up : null,
                 });
                 if (data.mood && compState) compState.mood = data.mood;
                 if (data.remembered && compState) {

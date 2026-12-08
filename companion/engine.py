@@ -10,7 +10,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from core import COMPANION_DATA_DIR, FOOD_LOGS_FILE, GARMIN_DATA_DIR, NEWSPAPER_DATA_DIR
+from core import COMPANION_DATA_DIR, FOOD_LOGS_FILE, GARMIN_DATA_DIR, NEWSPAPER_DATA_DIR, TASKS_DATA_DIR
+from . import history_tools
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,17 @@ SETTINGS_FILE = os.path.join(COMPANION_DATA_DIR, "settings.json")
 AI_CACHE_FILE = os.path.join(COMPANION_DATA_DIR, "ai_cache.json")
 MEMORY_FILE = os.path.join(COMPANION_DATA_DIR, "memory.json")
 GARMIN_CACHE_DIR = GARMIN_DATA_DIR
+TASKS_CACHE_DIR = TASKS_DATA_DIR
+NEWSPAPER_CACHE_DIR = NEWSPAPER_DATA_DIR
+
+
+def _get_history_dirs():
+    return {
+        "garmin_dir": GARMIN_CACHE_DIR,
+        "food_logs_file": FOOD_LOGS_FILE,
+        "tasks_dir": TASKS_CACHE_DIR,
+        "newspaper_dir": NEWSPAPER_CACHE_DIR,
+    }
 
 CONCRETE_ANIMALS = ("penguin", "fox", "cat", "shiba", "frog", "robot", "clippy")
 VALID_ANIMALS = CONCRETE_ANIMALS + ("random",)
@@ -1265,7 +1277,77 @@ Return a JSON object with these exact keys:
         return fallback
 
 
-def _build_fallback_chat_reply(message, ctx, base_mood):
+def _try_offline_history_reply(message, today_date):
+    """Best-effort deterministic historical lookup when Gemini API is unavailable."""
+    low = (message or "").lower()
+    dirs = _get_history_dirs()
+
+    if any(k in low for k in ("personal best", "fastest 5k", "fastest 1mi", "power curve", "pb ", " pbs")):
+        pb = history_tools.query_personal_bests({"period": "lifetime", "sport": "all"}, dirs, today_date)
+        bits = []
+        run_pb = pb.get("run") or {}
+        if run_pb.get("fastest_5k"):
+            bits.append(f"5K PB {run_pb['fastest_5k']['time']} ({run_pb['fastest_5k']['date']})")
+        if run_pb.get("fastest_1mi"):
+            bits.append(f"1mi PB {run_pb['fastest_1mi']['time']} ({run_pb['fastest_1mi']['date']})")
+        if (run_pb.get("longest_run") or {}).get("distance_mi"):
+            bits.append(f"longest run {run_pb['longest_run']['distance_mi']} mi")
+        bike_pb = pb.get("bike") or {}
+        pc = bike_pb.get("power_curve_watts") or {}
+        if pc.get("1200s") or pc.get("20m"):
+            p20 = pc.get("20m") or pc.get("1200s")
+            bits.append(f"20m power {p20['watts']}W ({p20['date']})")
+        if (bike_pb.get("longest_ride") or {}).get("distance_mi"):
+            bits.append(f"longest ride {bike_pb['longest_ride']['distance_mi']} mi")
+        if bits:
+            return "Lifetime Personal Bests: " + ", ".join(bits) + ".", ["Personal Bests"]
+        return "I checked your local Personal Bests cache, but no PB entries were found yet.", ["Personal Bests"]
+
+    m_last = re.search(r"(?i)when\s+did\s+i\s+last\s+(?:do|finish|complete|change|clean|replace|check)?\s*(.+?)\??$", (message or "").strip())
+    if m_last:
+        kw = re.sub(r"^(?:the|my|a|an)\s+", "", m_last.group(1).strip()).rstrip("?.!")
+        if len(kw) >= 2:
+            res = history_tools.query_task_history({"keyword": kw}, dirs, today_date)
+            matches = res.get("matching_tasks") or []
+            if matches:
+                top = matches[0]
+                last_d = top.get("last_completed_date") or "never recorded"
+                return f"'{top['title']}' was last completed on {last_d} ({top['total_completions']} total completions).", ["Task History"]
+            return f"I searched your task history for '{kw}' and didn't find a matching task.", ["Task History"]
+
+    m_date = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", low)
+    target_d = None
+    if m_date:
+        target_d = m_date.group(1)
+    elif "yesterday" in low:
+        target_d = (today_date - timedelta(days=1)).isoformat()
+
+    if target_d:
+        looked = []
+        parts = []
+        if any(k in low for k in ("eat", "ate", "food", "meal", "calor", "protein", "macro")):
+            nut = history_tools.query_nutrition_history({"start_date": target_d, "end_date": target_d}, dirs, today_date)
+            looked.append("Nutrition Logs")
+            if nut.get("logged_days"):
+                d0 = (nut.get("days") or [{}])[0]
+                parts.append(f"On {target_d}, you logged {d0.get('calories', 0)} kcal ({d0.get('protein_g', 0)}g protein)")
+            else:
+                parts.append(f"No meals were logged on {target_d}")
+        if any(k in low for k in ("workout", "ride", "run", "exercise", "train")):
+            wk = history_tools.query_workouts({"start_date": target_d, "end_date": target_d}, dirs, today_date)
+            looked.append("Workouts")
+            if wk.get("total_workouts"):
+                w0 = (wk.get("sample_workouts") or [{}])[0]
+                parts.append(f"Workout on {target_d}: {w0.get('name')} ({w0.get('distance_mi')} mi, {w0.get('duration_min')} min)")
+            else:
+                parts.append(f"No workouts recorded on {target_d}")
+        if parts:
+            return ". ".join(parts) + ".", looked
+
+    return None, []
+
+
+def _build_fallback_chat_reply(message, ctx, base_mood, today_date=None):
     """Context-aware, personality-flavored fallback reply when Gemini API is unavailable."""
     low = (message or "").lower()
     nb = ctx["nutrition_balance"]
@@ -1296,6 +1378,15 @@ def _build_fallback_chat_reply(message, ctx, base_mood):
         if p == "clippy":
             return f"It looks like you're checking in! {core_msg} Would you like help tackling the next step?"
         return core_msg
+
+    hist_msg, hist_looked = _try_offline_history_reply(message, today_date or datetime.now(EST).date())
+    if hist_msg:
+        return {
+            "reply": _style(hist_msg),
+            "mood": base_mood,
+            "ai_powered": False,
+            "looked_up": hist_looked,
+        }
 
     if any(k in low for k in ("context", "what do you know", "see", "data")):
         parts = [
@@ -1411,11 +1502,12 @@ def chat_with_companion(message, history=None, seed=None, page_context=""):
         page_context=page_context,
     )
 
-    fallback = _build_fallback_chat_reply(clean_msg, ctx, base_mood)
+    fallback = _build_fallback_chat_reply(clean_msg, ctx, base_mood, today_date=now.date())
     if saved_mem:
         fallback["reply"] = f"Got it — I'll remember: \"{saved_mem['text']}\". {fallback['reply']}"
     fallback["remembered"] = saved_mem["text"] if saved_mem else None
     fallback["memories_count"] = len(memories)
+    fallback.setdefault("looked_up", [])
 
     if not os.getenv("GEMINI_API_KEY"):
         return fallback
@@ -1434,22 +1526,58 @@ def chat_with_companion(message, history=None, seed=None, page_context=""):
         profile = PERSONALITY_PROFILES.get(settings["personality"], PERSONALITY_PROFILES["coach"])
         prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal command center.
 Active personality "{profile['label']}" ({settings['personality']}): {profile['voice_prompt']}
+Today's date is {today_str} ({ctx['day_of_week']}, {ctx['current_time']}).
 
 Live context right now (including saved memories, 7-day rolling trends, and current page_context):
 {json.dumps(ctx, ensure_ascii=False)}
+
+{history_tools.TOOL_CATALOG_PROMPT}
 
 Recent chat:
 {hist_block}
 
 Aaron just said: "{clean_msg}"
 
-Reply directly as {settings['name']} in 1–3 concise, helpful sentences grounded in his real numbers (time of day, calorie deficit = burned minus consumed, protein density, hydration, steps, sleep/HRV/readiness, 7-day trends, memories, tasks, chores, weather). Stay strictly true to your personality mode.
-Return JSON with keys:
-- "reply": your response text (max 420 chars)
+Instructions:
+- FAST PATH (1-hop): If today's live context, 7-day rolling trends, or saved memories already answer Aaron's message, return JSON directly with keys "reply", "mood", and "remember" (do NOT include "tool_calls").
+- HISTORICAL LOOKUP PATH (2-hop): ONLY if Aaron asks about specific past dates, multi-week/month history, personal bests, older workouts, past meals, chore completion dates, or past Daily Dispatch editions not covered above, return JSON with ONLY:
+  {{"tool_calls": [{{"tool": "<tool_name>", "args": {{...}}}}]}} (1 to 3 read-only calls max).
+
+For direct reply JSON, use keys:
+- "reply": your response text (max 420 chars, 1–3 concise, helpful sentences strictly in your personality mode)
 - "mood": one of ["celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad"]
 - "remember": null or a concise (<120 char) durable personal fact, goal, injury, or preference Aaron just shared that should be remembered across future days
 """
         ai_res, _ = np_engine._call_gemini_json(prompt, model_name=model_pref)
+        if not isinstance(ai_res, dict):
+            return fallback
+
+        looked_up = []
+        if isinstance(ai_res.get("tool_calls"), list) and ai_res["tool_calls"] and not str(ai_res.get("reply") or "").strip():
+            tool_results, looked_up = history_tools.execute_history_tool_calls(
+                ai_res["tool_calls"], _get_history_dirs(), now.date()
+            )
+            if tool_results:
+                hop2_prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal command center.
+Active personality "{profile['label']}" ({settings['personality']}): {profile['voice_prompt']}
+Today's date is {today_str} ({ctx['day_of_week']}, {ctx['current_time']}).
+
+Recent chat:
+{hist_block}
+
+Aaron asked: "{clean_msg}"
+
+Exact read-only historical lookup results computed by Python from Aaron's local app data:
+{json.dumps(tool_results, ensure_ascii=False)}
+
+Answer Aaron directly in character in 1–3 concise, helpful sentences using ONLY the exact numbers and facts returned above (do not invent unreturned dates or stats).
+Return JSON with keys:
+- "reply": your response text (max 450 chars)
+- "mood": one of ["celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad"]
+- "remember": null or a concise (<120 char) durable personal fact Aaron shared
+"""
+                ai_res, _ = np_engine._call_gemini_json(hop2_prompt, model_name=model_pref)
+
         if not isinstance(ai_res, dict) or not str(ai_res.get("reply") or "").strip():
             return fallback
         reply_txt = str(ai_res["reply"]).strip()[:500]
@@ -1467,6 +1595,7 @@ Return JSON with keys:
             "ai_powered": True,
             "remembered": ai_remembered["text"] if ai_remembered else None,
             "memories_count": len(load_companion_memories()),
+            "looked_up": looked_up,
         }
     except Exception as e:
         logger.debug(f"Companion chat fallback used: {e}")
