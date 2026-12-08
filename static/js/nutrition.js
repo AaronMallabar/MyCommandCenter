@@ -1664,6 +1664,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (window.fetchProactiveSuggestions) {
                         window.fetchProactiveSuggestions();
                     }
+                    if (window.refreshCompanion) {
+                        window.refreshCompanion();
+                    }
                 }
                 lastKnownLogsHash = newHash;
             }

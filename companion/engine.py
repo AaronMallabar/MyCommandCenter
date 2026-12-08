@@ -22,9 +22,79 @@ SETTINGS_FILE = os.path.join(COMPANION_DATA_DIR, "settings.json")
 AI_CACHE_FILE = os.path.join(COMPANION_DATA_DIR, "ai_cache.json")
 GARMIN_CACHE_DIR = GARMIN_DATA_DIR
 
-VALID_ANIMALS = ("penguin", "fox", "cat", "shiba", "frog")
-VALID_PERSONALITIES = ("cheerleader", "sarcastic", "zen")
+VALID_ANIMALS = ("penguin", "fox", "cat", "shiba", "frog", "robot")
+VALID_PERSONALITIES = (
+    "coach",
+    "scientist",
+    "strategist",
+    "witty",
+    "cheerleader",
+    "sarcastic",
+    "zen",
+)
+VALID_RENDER_MODES = ("3d", "2d")
+VALID_ROAM_MODES = ("roam", "docked")
 VALID_MOODS = ("celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad")
+
+PERSONALITY_PROFILES = {
+    "coach": {
+        "label": "Motivating Coach",
+        "voice_prompt": (
+            "Normal, grounded, motivating endurance & habits coach. Be warm, steady, and practical — "
+            "like a real coach who respects effort, keeps hype realistic, avoids cheesy fluff or harshness, "
+            "and connects recovery, nutrition, and daily priorities into clear next plays."
+        ),
+        "chat_style": "grounded, steady, practical motivating coach (clear next plays, realistic encouragement, zero cheesiness)",
+    },
+    "scientist": {
+        "label": "Data Scientist",
+        "voice_prompt": (
+            "Friendly, sharp quantified-self data scientist treating Aaron's day as n=1 telemetry. "
+            "Cite concrete numbers, ratios, and deltas (kcal burn vs intake, deficit vs target, protein g per 1000 kcal, "
+            "% of step/hydration targets, HRV/readiness/sleep signals) and frame nudges as high-ROI interventions."
+        ),
+        "chat_style": "friendly quantified-self data scientist (exact numbers, ratios, deltas, and highest-ROI intervention)",
+    },
+    "strategist": {
+        "label": "Tactical Co-Pilot",
+        "voice_prompt": (
+            "Calm mission-control co-pilot blending Zen composure with Coach utility and Scientist prioritization. "
+            "Triage-first, crisp, and focused on identifying the single highest-leverage bottleneck right now."
+        ),
+        "chat_style": "calm tactical co-pilot (triage-first, composed, spots the single highest-leverage bottleneck)",
+    },
+    "witty": {
+        "label": "Witty Sidekick",
+        "voice_prompt": (
+            "Clever, warm, lightly dry best-friend sidekick — the sweet spot between Cheerleader and Sarcastic. "
+            "Playful banter and charm with zero scolding, zero guilt-tripping, and genuinely practical advice."
+        ),
+        "chat_style": "warm witty sidekick (playful dry charm, zero harshness or guilt, genuinely practical)",
+    },
+    "cheerleader": {
+        "label": "Hype Cheerleader",
+        "voice_prompt": (
+            "Upbeat, warm, celebratory supporter anchored to real numbers and wins — enthusiastic without ignoring practical next steps."
+        ),
+        "chat_style": "upbeat, warm, celebratory supporter grounded in real wins",
+    },
+    "sarcastic": {
+        "label": "Dry Wit (Light)",
+        "voice_prompt": (
+            "Playfully deadpan, dry-humored buddy. Keep teasing affectionate, light, and constructive — "
+            "NEVER harsh, mean, demeaning, or guilt-tripping."
+        ),
+        "chat_style": "light playful deadpan banter (affectionate and constructive, never harsh or mean)",
+    },
+    "zen": {
+        "label": "Mindful Guide",
+        "voice_prompt": (
+            "Calm, grounded, low-stress guide. ALWAYS anchor observations in real numbers (calories, readiness, steps, or tasks) "
+            "and offer one concrete, practical micro-step rather than vague platitudes."
+        ),
+        "chat_style": "calm mindful guide (low-stress tone, always grounded in real numbers plus one concrete micro-step)",
+    },
+}
 
 VALID_ACTION_URLS = {
     "/tasks/",
@@ -44,8 +114,10 @@ VALID_ACTION_URLS = {
 DEFAULT_COMPANION_SETTINGS = {
     "animal": "penguin",
     "name": "Pip",
-    "personality": "cheerleader",
+    "personality": "coach",
     "deficit_target": 500,
+    "render_mode": "3d",
+    "roam_mode": "roam",
     "minimized": False,
     "nudges_enabled": True,
 }
@@ -70,6 +142,31 @@ def _atomic_write_json(path, data):
         raise
 
 
+def _sanitize_companion_settings(settings):
+    """Ensure loaded or updated companion settings stay within valid options."""
+    if str(settings.get("animal", "")).lower() not in VALID_ANIMALS:
+        settings["animal"] = DEFAULT_COMPANION_SETTINGS["animal"]
+    else:
+        settings["animal"] = str(settings["animal"]).lower()
+
+    if str(settings.get("personality", "")).lower() not in VALID_PERSONALITIES:
+        settings["personality"] = DEFAULT_COMPANION_SETTINGS["personality"]
+    else:
+        settings["personality"] = str(settings["personality"]).lower()
+
+    if str(settings.get("render_mode", "")).lower() not in VALID_RENDER_MODES:
+        settings["render_mode"] = DEFAULT_COMPANION_SETTINGS["render_mode"]
+    else:
+        settings["render_mode"] = str(settings["render_mode"]).lower()
+
+    if str(settings.get("roam_mode", "")).lower() not in VALID_ROAM_MODES:
+        settings["roam_mode"] = DEFAULT_COMPANION_SETTINGS["roam_mode"]
+    else:
+        settings["roam_mode"] = str(settings["roam_mode"]).lower()
+
+    return settings
+
+
 def load_companion_settings():
     """Load companion settings merged with defaults."""
     with _settings_lock:
@@ -85,7 +182,7 @@ def load_companion_settings():
                         merged[k] = v
         except Exception as e:
             logger.debug(f"Failed to read companion settings: {e}")
-        return merged
+        return _sanitize_companion_settings(merged)
 
 
 def save_companion_settings(updates):
@@ -97,6 +194,10 @@ def save_companion_settings(updates):
                 current["animal"] = str(updates["animal"]).lower()
             if "personality" in updates and str(updates["personality"]).lower() in VALID_PERSONALITIES:
                 current["personality"] = str(updates["personality"]).lower()
+            if "render_mode" in updates and str(updates["render_mode"]).lower() in VALID_RENDER_MODES:
+                current["render_mode"] = str(updates["render_mode"]).lower()
+            if "roam_mode" in updates and str(updates["roam_mode"]).lower() in VALID_ROAM_MODES:
+                current["roam_mode"] = str(updates["roam_mode"]).lower()
             if "name" in updates and updates["name"] is not None:
                 clean_name = str(updates["name"]).strip()[:24]
                 if clean_name:
@@ -111,6 +212,7 @@ def save_companion_settings(updates):
             if "nudges_enabled" in updates:
                 current["nudges_enabled"] = bool(updates["nudges_enabled"])
 
+        _sanitize_companion_settings(current)
         _atomic_write_json(SETTINGS_FILE, current)
         return current
 
@@ -478,24 +580,32 @@ def _determine_mood(fitness, nutrition, task_data):
 
 
 def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
-    """Deterministic fallback thought, nudges, and pet lines."""
-    p = personality if personality in VALID_PERSONALITIES else "cheerleader"
+    """Deterministic fallback thought, nudges, and pet lines for all 7 personalities."""
+    p = personality if personality in VALID_PERSONALITIES else DEFAULT_COMPANION_SETTINGS["personality"]
     s = task_data["summary"]
     prompts = task_data["prompts"]
     nudges = []
 
-    def _pick(cheer, sarc, zen):
-        return {"cheerleader": cheer, "sarcastic": sarc, "zen": zen}[p]
+    steps_pct = round((fitness["steps_today"] / max(1, fitness["steps_goal"])) * 100)
+    hyd_pct = round((fitness["hydration_oz"] / max(1, fitness["hydration_goal_oz"])) * 100)
+    def_delta = nutrition["calorie_deficit"] - nutrition["deficit_target"]
+
+    def _pick(variants):
+        return variants.get(p) or variants["coach"]
 
     if task_data["urgent_chores"]:
         top_u = task_data["urgent_chores"][0]
         lbl = top_u["urgency"]["label"]
         nudges.append({
-            "text": _pick(
-                f"Heads up! '{top_u['title']}' hit the {lbl} zone — let's slot it into the weekend!",
-                f"'{top_u['title']}' is screaming '{lbl}'. Just saying.",
-                f"'{top_u['title']}' has reached {lbl}. Give it a mindful home on your calendar.",
-            ),
+            "text": _pick({
+                "coach": f"'{top_u['title']}' hit the {lbl} zone — block 20 mins for it before the weekend.",
+                "scientist": f"House anomaly: '{top_u['title']}' reached {lbl} priority. Scheduling it cuts backlog risk.",
+                "strategist": f"Bottleneck alert: '{top_u['title']}' is {lbl}. Lock it onto your plan first.",
+                "witty": f"'{top_u['title']}' is waving a '{lbl}' flag. Future-you will send a thank-you card.",
+                "cheerleader": f"Heads up! '{top_u['title']}' hit the {lbl} zone — let's slot it into the weekend!",
+                "sarcastic": f"'{top_u['title']}' casually hit '{lbl}'. Just putting it on your radar.",
+                "zen": f"'{top_u['title']}' is at {lbl} — set aside one calm 15-min window to clear it.",
+            }),
             "action_label": "House Chores",
             "action_url": "/tasks/?tab=house",
         })
@@ -504,11 +614,15 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
         days = int(top.get("days_overdue", 1) or 1)
         sec_tab = "house" if top.get("section") == "house" else "work"
         nudges.append({
-            "text": _pick(
-                f"Hey! '{top['title']}' is {days}d overdue — knock it out or push it!",
-                f"'{top['title']}' has been waiting {days}d. Doing it or pushing the deadline?",
-                f"'{top['title']}' slipped {days}d behind. Gently finish it or reschedule.",
-            ),
+            "text": _pick({
+                "coach": f"'{top['title']}' is {days}d overdue — either knock out a 10-min start or reschedule cleanly.",
+                "scientist": f"Overdue delta: '{top['title']}' (+{days}d). Execute now or re-baseline the due date.",
+                "strategist": f"Triage call on '{top['title']}' ({days}d overdue): finish it or deliberately defer.",
+                "witty": f"'{top['title']}' is {days}d past due. Do a quick sprint or give it a fresh date!",
+                "cheerleader": f"Hey! '{top['title']}' is {days}d overdue — knock it out or push it!",
+                "sarcastic": f"'{top['title']}' has been patiently waiting {days}d. Do it or move the date?",
+                "zen": f"'{top['title']}' is {days}d overdue — take 5 quiet minutes to start or reschedule it.",
+            }),
             "action_label": "Open Task",
             "action_url": f"/tasks/?tab={sec_tab}",
         })
@@ -519,11 +633,15 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
         cnt = int(h.get("today_count", 0) or 0)
         prog = f" ({cnt}/{tpd})" if tpd > 1 else ""
         nudges.append({
-            "text": _pick(
-                f"Quick win alert! Don't forget '{h['title']}'{prog} today!",
-                f"Psst — '{h['title']}'{prog} isn't going to check itself off.",
-                f"A small mindful step: '{h['title']}'{prog} is waiting for you.",
-            ),
+            "text": _pick({
+                "coach": f"Easy win on the board: knock out '{h['title']}'{prog} to keep your rhythm going.",
+                "scientist": f"Habit check: '{h['title']}'{prog} is still 0-delta today — high ROI for streak retention.",
+                "strategist": f"Quick lever: '{h['title']}'{prog} takes minimal effort and locks in today's baseline.",
+                "witty": f"Low-hanging fruit spotted: '{h['title']}'{prog} is practically begging for a checkmark.",
+                "cheerleader": f"Quick win alert! Don't forget '{h['title']}'{prog} today!",
+                "sarcastic": f"Friendly reminder that '{h['title']}'{prog} won't check itself off.",
+                "zen": f"Anchor your afternoon with '{h['title']}'{prog} — one small, steady checkmark.",
+            }),
             "action_label": "Check Off",
             "action_url": "/tasks/?tab=today",
         })
@@ -533,21 +651,30 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
         burned = nutrition["calories_burned"]
         deficit = nutrition["calorie_deficit"]
         nudges.append({
-            "text": _pick(
-                f"Careful — {deficit} kcal deficit ({kcal} in vs {burned} burned). Grab some protein so you aren't underfueled!",
-                f"{kcal} in vs {burned} burned ({deficit} kcal deficit). Don't starve your recovery.",
-                f"A {deficit} kcal gap ({kcal} in / {burned} out) — nourish yourself with a balanced meal.",
-            ),
+            "text": _pick({
+                "coach": f"You're at a {deficit} kcal gap ({kcal} in / {burned} out). Get a solid protein meal in to protect recovery.",
+                "scientist": f"Deficit is {deficit} kcal ({def_delta:+} vs {nutrition['deficit_target']} target). Add 30-40g protein.",
+                "strategist": f"Fuel bottleneck: {kcal} in vs {burned} out (-{deficit} kcal). Refuel soon so energy doesn't dip.",
+                "witty": f"{kcal} in vs {burned} burned — running on vibes only goes so far. Go grab real food!",
+                "cheerleader": f"Careful — {deficit} kcal deficit ({kcal} in vs {burned} burned). Grab some protein so you aren't underfueled!",
+                "sarcastic": f"{kcal} in vs {burned} burned ({deficit} kcal gap). Bold strategy, maybe feed the machine.",
+                "zen": f"A {deficit} kcal gap ({kcal} in / {burned} out) — pause for a calm, protein-rich meal next.",
+            }),
             "action_label": "Log Food",
             "action_url": "/fitness#section-nutrition",
         })
     elif nutrition["hunger_state"] == "overeaten":
+        surplus = abs(nutrition["calorie_deficit"])
         nudges.append({
-            "text": _pick(
-                f"Currently in a {abs(nutrition['calorie_deficit'])} kcal surplus — a brisk walk later will balance it out!",
-                f"Intake ({nutrition['calories_in']} kcal) passed burn ({nutrition['calories_burned']} kcal). Time for a walk.",
-                "Intake is slightly ahead of burn today — stay hydrated and keep moving gently.",
-            ),
+            "text": _pick({
+                "coach": f"Intake is {surplus} kcal above burn right now — a 20-min walk and extra water will smooth it out.",
+                "scientist": f"Net surplus +{surplus} kcal ({nutrition['calories_in']} in / {nutrition['calories_burned']} out). A 25m walk trims ~120 kcal.",
+                "strategist": f"+{surplus} kcal surplus logged; highest-ROI counter-move is a brisk walk plus hydration.",
+                "witty": f"Fuel tank is +{surplus} kcal full ({nutrition['calories_in']} in). A casual walk turns it into bonus energy.",
+                "cheerleader": f"Currently in a {surplus} kcal surplus — a brisk walk later will balance it out!",
+                "sarcastic": f"Intake ({nutrition['calories_in']} kcal) lapped burn ({nutrition['calories_burned']} kcal). Victory lap walk?",
+                "zen": f"Intake is +{surplus} kcal over burn ({nutrition['calories_in']}/{nutrition['calories_burned']}) — a 15-min walk restores balance.",
+            }),
             "action_label": "Nutrition",
             "action_url": "/fitness#section-nutrition",
         })
@@ -555,22 +682,30 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
     if fitness["worked_out_today"]:
         aname = fitness["latest_activity_name"] or "your workout"
         nudges.append({
-            "text": _pick(
-                f"You crushed {aname} today! Feeling unstoppable!",
-                f"Look at you finishing {aname}. Show-off. (Nice job though.)",
-                f"Well moved today with {aname}. Honor your recovery.",
-            ),
+            "text": _pick({
+                "coach": f"Strong work on {aname} today. Prioritize protein ({nutrition['protein_g']}g so far) and hydration ({hyd_pct}%).",
+                "scientist": f"{aname} logged; steps at {steps_pct}% of goal. Pair recovery with water ({fitness['hydration_oz']} oz).",
+                "strategist": f"{aname} is banked. Shift focus to recovery: hit water ({hyd_pct}%) and wrap top tasks.",
+                "witty": f"You actually did {aname} today — respect. Now hydrate before your muscles file a complaint.",
+                "cheerleader": f"You crushed {aname} today! Feeling unstoppable!",
+                "sarcastic": f"Look at you finishing {aname}. Show-off. (Seriously, nice work.)",
+                "zen": f"{aname} is complete; drink a glass of water ({fitness['hydration_oz']} oz logged) and let your body recover.",
+            }),
             "action_label": "Fitness",
             "action_url": "/fitness",
         })
 
     if prompts.get("show_weekend_prompt") and not prompts.get("has_weekend_plan"):
         nudges.append({
-            "text": _pick(
-                "Weekend's almost here! Want to plan chores around the weather?",
-                "Weekend won't plan itself. Pick chores before Saturday hits.",
-                "Take a calm minute to sketch your weekend chores around the forecast.",
-            ),
+            "text": _pick({
+                "coach": "Weekend is coming up — take 2 mins to lock chores around the forecast so your free time stays free.",
+                "scientist": "No weekend plan detected. Pre-allocating tasks around weather forecasts boosts completion rate.",
+                "strategist": "Plan weekend chores now while the weather window is clear — avoids Saturday decision fatigue.",
+                "witty": "Weekend's sneaking up! Two minutes of planning now saves two hours of wandering later.",
+                "cheerleader": "Weekend's almost here! Want to plan chores around the weather?",
+                "sarcastic": "The weekend won't plan itself. Pick two chores before Saturday surprises you.",
+                "zen": "Spend 2 calm minutes sketching weekend chores around the forecast so Saturday feels unhurried.",
+            }),
             "action_label": "Plan Weekend",
             "action_url": "/tasks/?planner=weekend",
         })
@@ -579,11 +714,15 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
         done = int(s.get("done_today", 0) or 0)
         due = int(s.get("due_today", 0) or 0)
         nudges.append({
-            "text": _pick(
-                f"Doing great! {done}/{due} Today tasks checked off so far.",
-                f"{done}/{due} done. Keep the momentum rolling.",
-                f"Steady rhythm today ({done}/{due} complete). One step at a time.",
-            ),
+            "text": _pick({
+                "coach": f"Solid pace: {done}/{due} tasks done, {steps_pct}% of step goal, {nutrition['calorie_deficit']} kcal deficit.",
+                "scientist": f"Telemetry steady: {done}/{due} tasks, {steps_pct}% steps, {hyd_pct}% hydration, {nutrition['calorie_deficit']} kcal deficit.",
+                "strategist": f"Status green: {done}/{due} tasks cleared and {nutrition['balance_label'].lower()} pacing. Keep executing.",
+                "witty": f"{done}/{due} tasks checked off and {fitness['steps_today']:,} steps logged. Quietly crushing it.",
+                "cheerleader": f"Doing great! {done}/{due} Today tasks checked off so far.",
+                "sarcastic": f"{done}/{due} done. Steady progress — we love to see it.",
+                "zen": f"Steady day: {done}/{due} tasks done, {fitness['steps_today']:,} steps, {nutrition['calorie_deficit']} kcal gap. Stay present.",
+            }),
             "action_label": "Open Tasks",
             "action_url": "/tasks/",
         })
@@ -599,20 +738,40 @@ def _build_fallback_brain(personality, mood, fitness, nutrition, task_data):
     }
 
     pet_lines = {
+        "coach": [
+            f"Fist bump! {s.get('done_today', 0)}/{s.get('due_today', 0)} tasks down — stay steady on the next play.",
+            "Good check-in. Control the controllables: hydration, protein, and one task at a time.",
+            "You're putting in honest reps today. Keep stacking small wins.",
+        ],
+        "scientist": [
+            f"Morale boost registered! Current deficit: {nutrition['calorie_deficit']} kcal vs {nutrition['deficit_target']} target.",
+            f"Telemetry note: {fitness['steps_today']:,} steps ({steps_pct}%) and {nutrition['protein_g']}g protein logged.",
+            "High-five correlation detected: positive reinforcement improves afternoon focus.",
+        ],
+        "strategist": [
+            f"Acknowledged. {s.get('done_today', 0)}/{s.get('due_today', 0)} objectives cleared — stay locked on priority #1.",
+            "Quick morale reset complete. Pick the highest-leverage task and execute.",
+            "Systems nominal. Protect your energy and close out one open loop.",
+        ],
+        "witty": [
+            f"High-five accepted! Currently at {fitness['steps_today']:,} steps and mildly impressed with us.",
+            "Look at us being productive and emotionally well-adjusted.",
+            "Thanks for the pat! My consulting fee is one glass of water and a checked task.",
+        ],
         "cheerleader": [
             "High-five! You've got this! ✨",
             "Sending maximum good vibes your way!",
             "One small check-off at a time — proud of you!",
         ],
         "sarcastic": [
-            "Yes, yes, I'm adorable. Now go check something off.",
-            "Oh, a head pat? I accept payment in completed tasks too.",
-            "Look at us, thriving against all odds.",
+            "Head pat accepted. Look at us, thriving against mild odds.",
+            "Yes, I'm adorable. Now go claim one easy checkmark on Today's list.",
+            "Moral support delivered. Still cheering for you, obviously.",
         ],
         "zen": [
-            "Breathe in focus, breathe out clutter.",
-            "Progress is quiet and steady. Thank you for the pat.",
-            "May your coffee be warm and your backlog light.",
+            f"Breathe in focus, breathe out clutter — {s.get('done_today', 0)}/{s.get('due_today', 0)} tasks complete.",
+            f"Thank you for the pause. Take a sip of water ({hyd_pct}% of goal) before your next step.",
+            "Steady rhythm beats speed. One calm action at a time.",
         ],
     }[p]
 
@@ -636,6 +795,16 @@ def _build_ai_context(settings, fitness, nutrition, task_data, extra=None, now=N
     hour = now.hour
     day_phase = "morning" if hour < 11 else "midday" if hour < 17 else "evening" if hour < 21 else "night"
 
+    day_progress_pct = round(((hour + now.minute / 60.0) / 24.0) * 100)
+    deficit_delta_vs_target = nutrition["calorie_deficit"] - nutrition["deficit_target"]
+    protein_density = (
+        round(nutrition["protein_g"] / (nutrition["calories_in"] / 1000.0), 1)
+        if nutrition["calories_in"] >= 150
+        else None
+    )
+    steps_goal_pct = round((fitness["steps_today"] / max(1, fitness["steps_goal"])) * 100)
+    hydration_goal_pct = round((fitness["hydration_oz"] / max(1, fitness["hydration_goal_oz"])) * 100)
+
     return {
         "current_time": now.strftime("%I:%M %p").lstrip("0"),
         "hour": hour,
@@ -644,6 +813,14 @@ def _build_ai_context(settings, fitness, nutrition, task_data, extra=None, now=N
         "animal": settings["animal"],
         "name": settings["name"],
         "personality": settings["personality"],
+        "analytics": {
+            "day_progress_pct": day_progress_pct,
+            "deficit_delta_vs_target": deficit_delta_vs_target,
+            "protein_g_per_1000_kcal": protein_density,
+            "steps_goal_pct": steps_goal_pct,
+            "hydration_goal_pct": hydration_goal_pct,
+            "tasks_completion_pct": task_data["task_score_pct"],
+        },
         "fitness": {
             "readiness_score": fitness["readiness_score"],
             "readiness_category": fitness["readiness_category"],
@@ -762,18 +939,17 @@ def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, extra
     try:
         from newspaper import engine as np_engine
         model_pref = np_engine._get_preferred_ai_model()
+        profile = PERSONALITY_PROFILES.get(settings["personality"], PERSONALITY_PROFILES["coach"])
         prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal command center (Fitness + Nutrition + Task Manager + Daily Dispatch).
-Your personality mode is: {settings['personality']}
-- cheerleader: upbeat, warm, enthusiastic, celebratory
-- sarcastic: dry humor, playfully dramatic, teasing but genuinely supportive
-- zen: calm, grounded, gentle, concise
+Your active personality is "{profile['label']}" ({settings['personality']}):
+{profile['voice_prompt']}
 
-Important nutrition context: Aaron is trying to lose weight via a SMALL sustainable calorie deficit (~{nutrition['deficit_target']} kcal deficit by end of day), NOT a static 2200 kcal target, and NOT underfueling! Evaluate calories_consumed vs calories_burned in light of current_time ({ctx['current_time']}, {ctx['day_phase']}).
+Important nutrition context: Aaron is trying to lose weight via a SMALL sustainable calorie deficit (~{nutrition['deficit_target']} kcal deficit by end of day), NOT a static 2200 kcal target, and NOT underfueling! Evaluate calories_consumed vs calories_burned in light of current_time ({ctx['current_time']}, {ctx['day_phase']}) and the pre-computed analytics ratios.
 
 Live snapshot of Aaron's day right now:
 {json.dumps(ctx, ensure_ascii=False)}
 
-Synthesize EVERYTHING above (time of day, calorie deficit vs burn, protein, hydration, steps, sleep/HRV/readiness, workouts, completed wins, pending habits, weekly run/bike minimums, urgent house chores, and work focus) into fresh, natural personality-driven reactions!
+Synthesize EVERYTHING above (time of day, calorie deficit vs burn, protein density, hydration, steps, sleep/HRV/readiness, workouts, completed wins, pending habits, weekly run/bike minimums, urgent house chores, and work focus) into fresh, genuinely useful personality-driven reactions!
 
 Return a JSON object with these exact keys:
 - "mood": one of ["celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad"]
@@ -833,29 +1009,59 @@ Return a JSON object with these exact keys:
 
 
 def _build_fallback_chat_reply(message, ctx, base_mood):
-    """Context-aware fallback reply when Gemini API is unavailable."""
+    """Context-aware, personality-flavored fallback reply when Gemini API is unavailable."""
     low = (message or "").lower()
     nb = ctx["nutrition_balance"]
     fit = ctx["fitness"]
     tsk = ctx["tasks"]
+    an = ctx.get("analytics") or {}
+    p = ctx.get("personality", "coach")
     deficit = nb["calorie_deficit"]
     burned = nb["calories_burned"]
     consumed = nb["calories_consumed"]
+
+    def _style(core_msg, coach_tail="", sci_prefix="", strat_prefix="", witty_tail=""):
+        if p == "scientist":
+            delta = an.get("deficit_delta_vs_target", 0)
+            pdens = an.get("protein_g_per_1000_kcal")
+            p_str = f", {pdens}g pro/1k" if pdens is not None else ""
+            return f"{sci_prefix}[Telemetry @ {ctx['current_time']} · {an.get('steps_goal_pct', 0)}% steps · {delta:+} kcal vs target{p_str}] {core_msg}"
+        if p == "strategist":
+            return f"{strat_prefix}{core_msg}"
+        if p == "witty":
+            return f"{core_msg}{witty_tail}"
+        if p == "coach":
+            return f"{core_msg}{coach_tail}"
+        if p == "sarcastic":
+            return f"{core_msg} (Not bad at all, honestly.)"
+        if p == "zen":
+            return f"{core_msg} Take one calm step next."
+        return core_msg
 
     if any(k in low for k in ("context", "what do you know", "see", "data")):
         parts = [
             f"It's {ctx['current_time']} on {ctx['day_of_week']}.",
             f"Calories: {consumed:,} in vs {burned:,} burned ({deficit:+,} gap, {nb['balance_label']}).",
-            f"Fitness: {fit['steps_today']:,} steps, {fit['hydration_oz']} oz water"
+            f"Fitness: {fit['steps_today']:,} steps ({an.get('steps_goal_pct', 0)}%), {fit['hydration_oz']} oz water"
             + (f", readiness {fit['readiness_score']}" if fit["readiness_score"] is not None else "")
             + (f", sleep {fit['sleep_hours']}h" if fit["sleep_hours"] else "") + ".",
             f"Tasks: {tsk['done_today']}/{tsk['due_today']} today ({tsk['points_today']} pts, {tsk['overdue_count']} overdue).",
         ]
-        return {"reply": " ".join(parts), "mood": base_mood, "ai_powered": False}
+        return {
+            "reply": _style(" ".join(parts), coach_tail=" Ready when you are for the next play."),
+            "mood": base_mood,
+            "ai_powered": False,
+        }
 
     if any(k in low for k in ("deficit", "calor", "burn", "eat", "food", "meal", "hungry", "protein")):
+        core = f"At {ctx['current_time']}, you've logged {consumed:,} kcal ({nb['protein_g']}g protein) against {burned:,} kcal burned — a {deficit} kcal deficit ({nb['balance_label']}, target ~{nb['target_deficit']} kcal)."
         return {
-            "reply": f"At {ctx['current_time']}, you've logged {consumed:,} kcal ({nb['protein_g']}g protein) against {burned:,} kcal burned — a {deficit} kcal deficit ({nb['balance_label']}, target ~{nb['target_deficit']} kcal).",
+            "reply": _style(
+                core,
+                coach_tail=" Aim for steady protein and water for the rest of the day.",
+                strat_prefix="Nutrition check: ",
+                witty_tail=" Math checks out nicely.",
+            ),
             "mood": base_mood,
             "ai_powered": False,
         }
@@ -868,16 +1074,46 @@ def _build_fallback_chat_reply(message, ctx, base_mood):
             bits.append(f"{fit['sleep_hours']}h sleep")
         if fit["hrv_last_night"]:
             bits.append(f"HRV {fit['hrv_last_night']}ms")
-        return {"reply": f"Here's your body snapshot at {ctx['current_time']}: " + ", ".join(bits) + ".", "mood": base_mood, "ai_powered": False}
+        core = f"Body snapshot at {ctx['current_time']}: " + ", ".join(bits) + "."
+        return {
+            "reply": _style(
+                core,
+                coach_tail=" Match today's effort to how those recovery numbers feel.",
+                strat_prefix="Readiness signal: ",
+                witty_tail=" Your Garmin is keeping receipts.",
+            ),
+            "mood": base_mood,
+            "ai_powered": False,
+        }
 
     if any(k in low for k in ("task", "todo", "do next", "chore", "work", "habit")):
         next_item = (tsk["pending_today"] or [None])[0]
         if next_item:
-            return {"reply": f"You've finished {tsk['done_today']}/{tsk['due_today']} today ({tsk['points_today']} pts). Up next: '{next_item}'.", "mood": base_mood, "ai_powered": False}
-        return {"reply": f"You're caught up on Today's list ({tsk['points_today']} pts, {tsk['streak']}d streak)!", "mood": base_mood, "ai_powered": False}
+            core = f"You've finished {tsk['done_today']}/{tsk['due_today']} today ({tsk['points_today']} pts). Up next: '{next_item}'."
+            return {
+                "reply": _style(
+                    core,
+                    coach_tail=" Knock that one out next and lock in the momentum.",
+                    strat_prefix="Priority #1: ",
+                    witty_tail=" Easy win waiting for you.",
+                ),
+                "mood": base_mood,
+                "ai_powered": False,
+            }
+        return {
+            "reply": _style(
+                f"You're caught up on Today's list ({tsk['points_today']} pts, {tsk['streak']}d streak)!",
+                coach_tail=" Clean slate — enjoy the breathing room.",
+                witty_tail=" Zero fires detected.",
+            ),
+            "mood": base_mood,
+            "ai_powered": False,
+        }
 
     return {
-        "reply": f"I'm {ctx['name']}! At {ctx['current_time']} you're at a {deficit} kcal deficit ({consumed:,} in vs {burned:,} burned) and {tsk['done_today']}/{tsk['due_today']} tasks done. Ask me about your deficit, recovery, or what to tackle next!",
+        "reply": _style(
+            f"I'm {ctx['name']}! At {ctx['current_time']} you're at a {deficit} kcal deficit ({consumed:,} in vs {burned:,} burned) and {tsk['done_today']}/{tsk['due_today']} tasks done. Ask me about your deficit, recovery, or what to tackle next!",
+        ),
         "mood": base_mood,
         "ai_powered": False,
     }
@@ -914,8 +1150,9 @@ def chat_with_companion(message, history=None):
     try:
         from newspaper import engine as np_engine
         model_pref = np_engine._get_preferred_ai_model()
+        profile = PERSONALITY_PROFILES.get(settings["personality"], PERSONALITY_PROFILES["coach"])
         prompt = f"""You are {settings['name']}, a tiny expressive {settings['animal']} companion living inside Aaron's personal command center.
-Personality mode: {settings['personality']} (cheerleader = upbeat & warm, sarcastic = dry & playful coach, zen = calm & concise).
+Active personality "{profile['label']}" ({settings['personality']}): {profile['voice_prompt']}
 
 Live context right now:
 {json.dumps(ctx, ensure_ascii=False)}
@@ -925,7 +1162,7 @@ Recent chat:
 
 Aaron just said: "{clean_msg}"
 
-Reply directly as {settings['name']} in 1–3 concise, helpful sentences grounded in his real numbers (time of day, calorie deficit = burned minus consumed, protein, hydration, steps, sleep/HRV/readiness, tasks, chores, weather).
+Reply directly as {settings['name']} in 1–3 concise, helpful sentences grounded in his real numbers (time of day, calorie deficit = burned minus consumed, protein density, hydration, steps, sleep/HRV/readiness, tasks, chores, weather). Stay strictly true to your personality mode.
 Return JSON with keys:
 - "reply": your response text (max 420 chars)
 - "mood": one of ["celebrating", "happy", "hungry", "overeaten", "tired", "overwhelmed", "sad"]
