@@ -4843,9 +4843,9 @@ def get_activity_details(activity_id):
                 c_summary = cached_data.get('summary') or {}
                 c_telem = cached_data.get('telemetry') or {}
                 c_weather = c_telem.get('weather') or {}
-                # Invalidate if weather was cached prior to timezone fix (v2) or telemetry prior to v3 (running GAP/walk/elapsed)
+                # Invalidate if weather was cached prior to timezone fix (v2) or telemetry prior to v4 (native RWD run/walk)
                 weather_valid = (c_weather.get('v') == 2)
-                telem_valid = (c_telem.get('v') == 3)
+                telem_valid = (c_telem.get('v') == 4)
                 if (cached_data and not cached_data.get('error') 
                     and c_summary.get('distance') 
                     and c_telem.get('speed') 
@@ -5186,7 +5186,7 @@ def get_activity_details(activity_id):
                 if is_running and dt > 0 and spd is not None:
                     if spd < 0.45:
                         stop_time_s += dt
-                    elif (spd < 1.9 and (cad is None or cad == 0 or cad < 142)) or spd < 1.45:
+                    elif (cad is not None and cad > 0 and cad < 148) or spd < 1.95:
                         walk_time_s += dt
                     else:
                         run_time_s += dt
@@ -5289,6 +5289,38 @@ def get_activity_details(activity_id):
         except Exception as split_err:
             logger.error(f"Error calculating splits: {split_err}")
 
+        # Prefer Garmin's native Run/Walk Detection (splitSummaries RWD_RUN / RWD_WALK / RWD_STAND)
+        if is_running:
+            rwd_sources = (
+                details.get('splitSummaries')
+                or summary.get('splitSummaries')
+                or activity_info.get('splitSummaries')
+                or []
+            )
+            if isinstance(rwd_sources, list) and rwd_sources:
+                native_run = 0.0
+                native_walk = 0.0
+                native_stand = 0.0
+                found_rwd = False
+                for sp in rwd_sources:
+                    if not isinstance(sp, dict):
+                        continue
+                    st = str(sp.get('splitType') or '').upper()
+                    dur = float(sp.get('duration') or 0.0)
+                    if st == 'RWD_RUN':
+                        native_run += dur
+                        found_rwd = True
+                    elif st == 'RWD_WALK':
+                        native_walk += dur
+                        found_rwd = True
+                    elif st == 'RWD_STAND':
+                        native_stand += dur
+                        found_rwd = True
+                if found_rwd:
+                    run_time_s = native_run
+                    walk_time_s = native_walk
+                    stop_time_s = native_stand
+
         # Running-specific summary telemetry
         active_dur_s = total_dur_s or 0
         moving_dur_s = summary.get('movingDuration') or activity_info.get('movingDuration')
@@ -5320,7 +5352,7 @@ def get_activity_details(activity_id):
 
         cad_unit_label = "spm" if is_running else "rpm"
         telemetry = {
-            'v': 3,
+            'v': 4,
             'speed': {
                 'avg_mph': avg_speed_mph,
                 'max_mph': max_speed_mph,
