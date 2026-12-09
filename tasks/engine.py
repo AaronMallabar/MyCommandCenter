@@ -922,16 +922,16 @@ def _get_steps_today(today):
     return best
 
 
-def _count_garmin_week_workouts(today):
-    """Count distinct running and cycling activities from Monday through today using local garmin_cache."""
+def _get_garmin_week_workout_details(today):
+    """Return (run_distances_mi, ride_distances_mi) for distinct workouts from Monday through today."""
     week_start = today - timedelta(days=today.weekday())
     week_start_str = week_start.isoformat()
     today_str = today.isoformat()
-    runs = set()
-    rides = set()
+    runs = {}
+    rides = {}
 
     if not ACTIVITIES_DIR or not os.path.isdir(ACTIVITIES_DIR):
-        return 0, 0
+        return [], []
 
     try:
         from fitness.garmin_client import is_cycling_activity, is_running_activity
@@ -957,26 +957,34 @@ def _count_garmin_week_workouts(today):
                     if not isinstance(act, dict):
                         continue
                     aid = str(act.get("activityId") or act.get("startTimeLocal") or f"{d_str}_{act.get('activityName', '')}")
+                    dist_m = float(act.get("distance") or 0.0)
+                    dist_mi = dist_m / 1609.34
                     at = act.get("activityType") or act.get("activityTypeDTO")
                     tk = str(at.get("typeKey", "") if isinstance(at, dict) else (at or "")).lower()
                     if any(k in tk for k in ("cycling", "cycl", "bike", "biking", "virtual_ride", "indoor_cycling")):
-                        rides.add(aid)
+                        rides[aid] = max(rides.get(aid, 0.0), dist_mi)
                     elif any(k in tk for k in ("running", "run", "treadmill", "trail_running")):
-                        runs.add(aid)
+                        runs[aid] = max(runs.get(aid, 0.0), dist_mi)
                     elif is_cycling_activity and is_cycling_activity(act):
-                        rides.add(aid)
+                        rides[aid] = max(rides.get(aid, 0.0), dist_mi)
                     elif is_running_activity and is_running_activity(act):
-                        runs.add(aid)
+                        runs[aid] = max(runs.get(aid, 0.0), dist_mi)
                     else:
                         an = str(act.get("activityName", "")).lower()
                         if any(k in an for k in ("ride", "cycling", "bike", "zwift", "peloton", "trainerroad")):
-                            rides.add(aid)
+                            rides[aid] = max(rides.get(aid, 0.0), dist_mi)
                         elif re.search(r"\b(run|running|jog|treadmill)\b", an):
-                            runs.add(aid)
+                            runs[aid] = max(runs.get(aid, 0.0), dist_mi)
         except Exception:
             continue
 
-    return len(runs), len(rides)
+    return list(runs.values()), list(rides.values())
+
+
+def _count_garmin_week_workouts(today):
+    """Count distinct running and cycling activities from Monday through today using local garmin_cache."""
+    run_dists, ride_dists = _get_garmin_week_workout_details(today)
+    return len(run_dists), len(ride_dists)
 
 
 def _detect_fitness_link(task):
@@ -987,8 +995,15 @@ def _detect_fitness_link(task):
     stype = task.get("schedule_type", "one_off")
     section = task.get("section", "habits")
 
+    iv = int(task.get("interval_value", 1) or 1)
+    iu = str(task.get("interval_unit", "days") or "days").lower()
+    is_weekly_interval = stype in ("fixed_interval", "after_completion") and (
+        (iu.startswith("week") and iv == 1) or (iu.startswith("day") and iv == 7)
+    )
+
     is_weekly_ctx = (
         stype in ("weekly_target", "weekly")
+        or is_weekly_interval
         or any(k in low for k in ("weekly", "a week", "per week", "/wk", "/week", "per wk", "this week"))
         or bool(re.search(r"\b(wk|week)\b", low))
     )
@@ -1000,11 +1015,24 @@ def _detect_fitness_link(task):
         return None
 
     if is_weekly_ctx and (has_run or has_bike):
+        min_miles = 0.0
+        mm = re.search(r'(\d+(?:\.\d+)?)\s*(?:mi|mile|miles)\b', low)
+        if mm:
+            min_miles = float(mm.group(1))
+        elif re.search(r'\b10k\b', low):
+            min_miles = 6.2
+        elif re.search(r'\b5k\b', low):
+            min_miles = 3.1
+        elif re.search(r'\bhalf\s*marathon\b', low):
+            min_miles = 13.1
+        elif re.search(r'\bmarathon\b', low):
+            min_miles = 26.2
+
         if has_run and has_bike:
-            return "run_and_bike", {}
+            return "run_and_bike", {"min_miles": min_miles}
         if has_run:
-            return "run", {}
-        return "bike", {}
+            return "run", {"min_miles": min_miles}
+        return "bike", {"min_miles": min_miles}
 
     if section != "habits":
         return None
@@ -1082,7 +1110,11 @@ def _apply_auto_daily_progress(t, completions, today, target_c, source_tag):
         t["best_streak"] = max(int(t.get("best_streak", 0) or 0), new_streak)
         t["total_completions"] = int(t.get("total_completions", 0) or 0) + 1
         t["last_completed_date"] = today_str
-        rec["completed_sections"][tid] = "habits"
+        t["planned_day"] = None
+        stype = t.get("schedule_type", "one_off")
+        if stype in ("after_completion", "fixed_interval", "monthly", "yearly"):
+            t["due_date"] = compute_next_due_date(t, today)
+        rec["completed_sections"][tid] = t.get("section") or "habits"
         rec["completed_count"] = len(rec["completed_sections"])
     t["updated_at"] = storage.get_now_iso()
     return True
@@ -1125,7 +1157,10 @@ def sync_external_habit_progress(tasks, completions, today):
     meal_slots, total_food = _count_meals_today(today_str)
     water_oz = _get_hydration_oz_today(today)
     steps_today = _get_steps_today(today)
-    runs_week, rides_week = _count_garmin_week_workouts(today)
+    run_dists, ride_dists = _get_garmin_week_workout_details(today)
+    runs_week = len(run_dists)
+    rides_week = len(ride_dists)
+    week_start = today - timedelta(days=today.weekday())
 
     today_rec = completions.get(today_str, {}) if isinstance(completions, dict) else {}
     dismissed_map = today_rec.get("dismissed", {}) if isinstance(today_rec, dict) else {}
@@ -1188,15 +1223,28 @@ def sync_external_habit_progress(tasks, completions, today):
 
         elif kind == "run":
             w_target = max(1, int(t.get("weekly_target", 1) or 1))
+            min_miles = float(meta.get("min_miles", 0.0) or 0.0)
+            qualifying_runs = [d for d in run_dists if d >= max(0.0, min_miles - 0.02)] if min_miles > 0 else run_dists
+            qual_cnt = len(qualifying_runs)
+            if min_miles > 0:
+                best_mi = max(run_dists) if run_dists else 0.0
+                lbl = f"{qual_cnt} run ({max(qualifying_runs):.1f} mi)/wk" if qual_cnt > 0 else (f"0/{w_target} ≥{min_miles:g}mi (best {best_mi:.1f}mi)" if best_mi > 0 else f"0/{w_target} ≥{min_miles:g}mi/wk")
+            else:
+                lbl = f"{qual_cnt} run{'s' if qual_cnt != 1 else ''}/wk"
             sync_progress[tid] = {
                 "source": "garmin",
-                "label": f"{runs_week} run{'s' if runs_week != 1 else ''}/wk",
-                "met": runs_week >= w_target,
+                "label": lbl,
+                "met": qual_cnt >= w_target,
             }
             if can_mutate:
-                if stype in ("weekly_target", "weekly") and runs_week > 0:
-                    changed = _apply_auto_weekly_progress(t, completions, today, runs_week, week_counts_map.get(tid, 0), "garmin") or changed
-                elif stype not in ("weekly_target", "weekly") and runs_week >= w_target:
+                if stype in ("weekly_target", "weekly") and qual_cnt > 0:
+                    changed = _apply_auto_weekly_progress(t, completions, today, qual_cnt, week_counts_map.get(tid, 0), "garmin") or changed
+                elif stype in ("fixed_interval", "after_completion") and qual_cnt >= w_target:
+                    last_done = parse_iso_date(t.get("last_completed_date"))
+                    already_done_this_week = (week_counts_map.get(tid, 0) > 0) or (last_done is not None and last_done >= week_start)
+                    if not already_done_this_week:
+                        changed = _apply_auto_daily_progress(t, completions, today, tpd, "garmin") or changed
+                elif stype not in ("weekly_target", "weekly", "fixed_interval", "after_completion") and qual_cnt >= w_target:
                     changed = _apply_auto_daily_progress(t, completions, today, tpd, "garmin") or changed
 
         elif kind == "bike":
