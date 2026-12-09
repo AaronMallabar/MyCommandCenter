@@ -206,11 +206,23 @@ window.updateDashboard = function (data, today1d = {}, history = {}) {
                 const distanceKm = (dist / 1000).toFixed(2);
                 const distanceMi = (dist / 1609.34).toFixed(2);
                 const dur = activity.duration || 0;
-                const durationMin = Math.round(dur / 60);
+                const durationStr = dur > 0 && window.formatDuration ? window.formatDuration(dur) : `${Math.round(dur / 60)} min`;
 
                 const typeKey = (activity.activityType && activity.activityType.typeKey) || 'other';
                 const typeDisplay = (activity.activityType && activity.activityType.display) || 'Activity';
                 const actName = activity.activityName || 'Activity';
+                const isRun = typeKey.toLowerCase().includes('run') || actName.toLowerCase().includes('run');
+                const avgSpd = activity.averageSpeed || (dur > 0 && dist > 0 ? dist / dur : 0);
+                let runPaceHtml = '';
+                if (isRun && avgSpd > 0.3) {
+                    const secPerMi = 1609.34 / avgSpd;
+                    if (secPerMi <= 3600) {
+                        let pm = Math.floor(secPerMi / 60);
+                        let ps = Math.round(secPerMi % 60);
+                        if (ps === 60) { pm += 1; ps = 0; }
+                        runPaceHtml = `<div class="stat-value" style="color: var(--accent-color); font-size: 0.8rem;">${pm}:${String(ps).padStart(2, '0')} <span class="unit">/mi</span></div>`;
+                    }
+                }
 
                 el.innerHTML = `
                     <div class="activity-info">
@@ -226,7 +238,8 @@ window.updateDashboard = function (data, today1d = {}, history = {}) {
                     <div class="activity-stats">
                         <div class="stat-group">
                             <div class="stat-value">${distanceMi} <span class="unit">mi</span> / ${distanceKm} <span class="unit">km</span></div>
-                            <div class="stat-value">${durationMin} <span class="unit">min</span></div>
+                            <div class="stat-value">${durationStr}</div>
+                            ${runPaceHtml}
                         </div>
                         <div class="chevron">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>

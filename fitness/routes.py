@@ -4581,6 +4581,24 @@ def format_duration_sec(sec):
         return f"{h}:{m:02d}:{s:02d}"
     return f"{m}:{s:02d}"
 
+
+def format_pace_sec(sec_per_mi):
+    if not sec_per_mi or sec_per_mi <= 0 or sec_per_mi > 3600:
+        return "--"
+    m = int(sec_per_mi // 60)
+    s = int(round(sec_per_mi % 60))
+    if s == 60:
+        m += 1
+        s = 0
+    return f"{m}:{s:02d}"
+
+
+def minetti_gap_factor(grade):
+    """Minetti (2002) metabolic cost ratio relative to flat running for grade i = d_elev / d_dist."""
+    i = max(-0.35, min(0.35, float(grade)))
+    cost = 155.4 * (i ** 5) - 30.4 * (i ** 4) - 43.3 * (i ** 3) + 46.3 * (i ** 2) + 19.5 * i + 3.6
+    return max(0.55, cost / 3.6)
+
 def get_activity_weather(lat, lon, start_time_str, fallback_temp_c=None, duration_s=None):
     """
     Fetch weather and wind conditions for an activity using Open-Meteo API.
@@ -4825,12 +4843,14 @@ def get_activity_details(activity_id):
                 c_summary = cached_data.get('summary') or {}
                 c_telem = cached_data.get('telemetry') or {}
                 c_weather = c_telem.get('weather') or {}
-                # Invalidate if weather was cached prior to timezone fix (v2)
+                # Invalidate if weather was cached prior to timezone fix (v2) or telemetry prior to v3 (running GAP/walk/elapsed)
                 weather_valid = (c_weather.get('v') == 2)
+                telem_valid = (c_telem.get('v') == 3)
                 if (cached_data and not cached_data.get('error') 
                     and c_summary.get('distance') 
                     and c_telem.get('speed') 
                     and weather_valid 
+                    and telem_valid
                     and not request.args.get('refresh')):
                     resp = jsonify(cached_data)
                     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
@@ -4924,6 +4944,9 @@ def get_activity_details(activity_id):
         except Exception as pb_e:
             logger.error(f"Error parsing PBs for {activity_id}: {pb_e}")
 
+        is_cycling = is_cycling_activity(activity_info)
+        is_running = is_running_activity(activity_info)
+
         # Build chart lists
         for m in metrics_list:
             row = m.get('metrics')
@@ -4939,9 +4962,11 @@ def get_activity_details(activity_id):
                 charts['distance'].append(get_val(row, 'sumDistance'))
                 
                 cad = get_val(row, 'directBikeCadence')
-                if cad is None: cad = get_val(row, 'directRunCadence')
                 if cad is None: cad = get_val(row, 'directDoubleCadence')
+                if cad is None: cad = get_val(row, 'directRunCadence')
                 if cad is None: cad = get_val(row, 'directFractionalCadence')
+                if is_running and cad is not None and 0 < cad < 120:
+                    cad = cad * 2
                 charts['cadence'].append(cad)
 
         # Merge activity summary
@@ -4985,12 +5010,9 @@ def get_activity_details(activity_id):
         if max_speed is not None:
             summary['maxSpeed'] = max_speed
 
-        avg_pace_str = "--"
-        if avg_speed and avg_speed > 0.1:
-            pace_seconds = 1609.34 / avg_speed
-            avg_pace_str = f"{int(pace_seconds//60)}:{int(pace_seconds%60):02d}"
+        avg_pace_str = format_pace_sec(1609.34 / avg_speed) if avg_speed and avg_speed > 0.1 else "--"
+        best_pace_str = format_pace_sec(1609.34 / max_speed) if max_speed and max_speed > 0.3 else "--"
 
-        is_cycling = is_cycling_activity(activity_info)
         type_info = (activity_info.get('activityType') or activity_info.get('activityTypeDTO') or {})
         type_key = type_info.get('typeKey', '').lower()
 
@@ -5027,8 +5049,22 @@ def get_activity_details(activity_id):
         active_calories = round(summary.get('calories') or activity_info.get('calories') or 0)
         avg_hr = round(summary.get('averageHR') or activity_info.get('averageHR') or 0)
         max_hr = round(summary.get('maxHR') or summary.get('maxHeartRate') or activity_info.get('maxHR') or 0)
-        avg_cad = round(summary.get('averageBikeCadence') or summary.get('averageCadence') or activity_info.get('averageBikingCadenceInRevPerMinute') or 0)
-        max_cad = round(summary.get('maxBikeCadence') or summary.get('maxCadence') or activity_info.get('maxBikingCadenceInRevPerMinute') or 0)
+        if is_running:
+            raw_avg_cad = (summary.get('averageRunningCadenceInStepsPerMinute')
+                           or summary.get('averageRunCadence')
+                           or summary.get('averageCadence')
+                           or activity_info.get('averageRunningCadenceInStepsPerMinute')
+                           or 0)
+            raw_max_cad = (summary.get('maxRunningCadenceInStepsPerMinute')
+                           or summary.get('maxRunCadence')
+                           or summary.get('maxCadence')
+                           or activity_info.get('maxRunningCadenceInStepsPerMinute')
+                           or 0)
+            avg_cad = round(float(raw_avg_cad) * 2) if 0 < float(raw_avg_cad) < 120 else round(float(raw_avg_cad))
+            max_cad = round(float(raw_max_cad) * 2) if 0 < float(raw_max_cad) < 120 else round(float(raw_max_cad))
+        else:
+            avg_cad = round(summary.get('averageBikeCadence') or summary.get('averageCadence') or activity_info.get('averageBikingCadenceInRevPerMinute') or 0)
+            max_cad = round(summary.get('maxBikeCadence') or summary.get('maxCadence') or activity_info.get('maxBikingCadenceInRevPerMinute') or 0)
 
         # Weather & Wind
         start_lat = summary.get('startLatitude') or activity_info.get('startLatitude')
@@ -5048,11 +5084,268 @@ def get_activity_details(activity_id):
         elif avg_speed_mph:
             speed_display = f"{avg_speed_mph} mph"
 
+        # Enhanced Splits, GAP & Run/Walk Time Logic (5-mile for cycling, 1-mile for running)
+        split_len = 5 if is_cycling else 1
+        splits = []
+        run_time_s = 0.0
+        walk_time_s = 0.0
+        stop_time_s = 0.0
+        total_gap_equiv_dist_m = 0.0
+
+        def build_split_entry(m_num, split_dur, dist_mi, seg_gap_equiv_m, seg_pwr_sum, seg_pwr_cnt, seg_hr_sum, seg_hr_cnt, seg_cad_sum, seg_cad_cnt, seg_elev_gain_m, seg_elev_loss_m):
+            speed_mph = dist_mi / (split_dur / 3600.0)
+            if is_cycling:
+                pace_str = f"{speed_mph:.1f} mph"
+                gap_pace_str = pace_str
+            else:
+                pace_val = split_dur / dist_mi
+                pace_str = format_pace_sec(pace_val)
+                if seg_gap_equiv_m > 0:
+                    gap_mi = seg_gap_equiv_m / 1609.34
+                    gap_pace_str = format_pace_sec(split_dur / gap_mi) if gap_mi > 0 else pace_str
+                else:
+                    gap_pace_str = pace_str
+
+            avg_pwr = round(seg_pwr_sum / seg_pwr_cnt) if seg_pwr_cnt > 0 else None
+            avg_hr_split = round(seg_hr_sum / seg_hr_cnt) if seg_hr_cnt > 0 else None
+            avg_cad_split = round(seg_cad_sum / seg_cad_cnt) if seg_cad_cnt > 0 else None
+            elev_ft = round(seg_elev_gain_m * 3.28084)
+            elev_loss_ft = round(seg_elev_loss_m * 3.28084)
+            cad_unit = "spm" if is_running else "rpm"
+
+            return {
+                'mile': m_num,
+                'split_label': f"Mile {m_num}",
+                'duration': split_dur,
+                'time_str': format_duration_sec(split_dur),
+                'pace_str': pace_str,
+                'gap_pace_str': gap_pace_str,
+                'speed_mph': round(speed_mph, 1),
+                'speed_str': f"{speed_mph:.1f} mph" if is_cycling else pace_str,
+                'avg_power': avg_pwr,
+                'avg_power_str': f"{avg_pwr} W" if avg_pwr is not None else "--",
+                'elev_gain_ft': elev_ft,
+                'elev_loss_ft': elev_loss_ft,
+                'elev_gain_str': f"+{elev_ft} ft" if elev_ft > 0 else "0 ft",
+                'avg_hr': avg_hr_split,
+                'avg_hr_str': f"{avg_hr_split} bpm" if avg_hr_split is not None else "--",
+                'avg_cadence': avg_cad_split,
+                'avg_cadence_str': f"{avg_cad_split} {cad_unit}" if avg_cad_split is not None else "--"
+            }
+
+        try:
+            mile_in_m = 1609.34
+            next_split_dist = split_len * mile_in_m
+            last_dur = 0
+            last_dist = 0
+            start_ts = charts['timestamps'][0] if charts['timestamps'] else 0
+
+            seg_pwr_sum, seg_pwr_cnt = 0, 0
+            seg_hr_sum, seg_hr_cnt = 0, 0
+            seg_cad_sum, seg_cad_cnt = 0, 0
+            seg_elev_gain_m = 0.0
+            seg_elev_loss_m = 0.0
+            last_elev = None
+
+            seg_gap_equiv_dist_m = 0.0
+            gap_anchor_dist = None
+            gap_anchor_elev = None
+            prev_sum_dur = None
+            prev_ts = None
+            last_known_dist = None
+            last_known_elev = None
+
+            has_sum_dist = 'sumDistance' in key_map
+
+            for m in metrics_list:
+                row = m.get('metrics')
+                if not row: continue
+
+                curr_sum_dur = get_val(row, 'sumDuration')
+                curr_ts = get_val(row, 'directTimestamp')
+                dt = 0.0
+                if curr_sum_dur is not None:
+                    if prev_sum_dur is not None:
+                        dt = curr_sum_dur - prev_sum_dur
+                    prev_sum_dur = curr_sum_dur
+                elif curr_ts is not None:
+                    if prev_ts is not None:
+                        dt = (curr_ts - prev_ts) / 1000.0
+                    prev_ts = curr_ts
+                if dt < 0 or dt > 10.0:
+                    dt = 1.0 if dt > 10.0 else 0.0
+
+                cad = get_val(row, 'directBikeCadence')
+                if cad is None: cad = get_val(row, 'directDoubleCadence')
+                if cad is None: cad = get_val(row, 'directRunCadence')
+                if cad is None: cad = get_val(row, 'directFractionalCadence')
+                if is_running and cad is not None and 0 < cad < 120:
+                    cad = cad * 2
+
+                spd = get_val(row, 'directSpeed')
+                if is_running and dt > 0 and spd is not None:
+                    if spd < 0.45:
+                        stop_time_s += dt
+                    elif (spd < 1.9 and (cad is None or cad == 0 or cad < 142)) or spd < 1.45:
+                        walk_time_s += dt
+                    else:
+                        run_time_s += dt
+
+                pwr = get_val(row, 'directPower')
+                if pwr is not None and pwr >= 0:
+                    seg_pwr_sum += pwr; seg_pwr_cnt += 1
+
+                hr = get_val(row, 'directHeartRate')
+                if hr is not None and hr > 0:
+                    seg_hr_sum += hr; seg_hr_cnt += 1
+
+                if cad is not None and cad >= 0:
+                    seg_cad_sum += cad; seg_cad_cnt += 1
+
+                elev = get_val(row, 'directElevation')
+                if elev is not None:
+                    if last_elev is not None:
+                        if elev > last_elev:
+                            seg_elev_gain_m += (elev - last_elev)
+                        elif elev < last_elev:
+                            seg_elev_loss_m += (last_elev - elev)
+                    last_elev = elev
+                    last_known_elev = elev
+
+                curr_dist = get_val(row, 'sumDistance') if has_sum_dist else None
+                if curr_dist is not None:
+                    last_known_dist = curr_dist
+                    if elev is not None:
+                        if gap_anchor_dist is None:
+                            gap_anchor_dist = curr_dist
+                            gap_anchor_elev = elev
+                        elif curr_dist - gap_anchor_dist >= 40.0:
+                            ds = curr_dist - gap_anchor_dist
+                            de = elev - gap_anchor_elev
+                            equiv = ds * minetti_gap_factor(de / ds)
+                            seg_gap_equiv_dist_m += equiv
+                            total_gap_equiv_dist_m += equiv
+                            gap_anchor_dist = curr_dist
+                            gap_anchor_elev = elev
+
+                if has_sum_dist and curr_dist and curr_dist >= next_split_dist:
+                    if gap_anchor_dist is not None and curr_dist > gap_anchor_dist and last_known_elev is not None:
+                        ds = curr_dist - gap_anchor_dist
+                        de = last_known_elev - gap_anchor_elev
+                        equiv = ds * minetti_gap_factor(de / ds)
+                        seg_gap_equiv_dist_m += equiv
+                        total_gap_equiv_dist_m += equiv
+                        gap_anchor_dist = curr_dist
+                        gap_anchor_elev = last_known_elev
+
+                    curr_dur = curr_sum_dur
+                    if curr_dur is None:
+                        curr_dur = (curr_ts - start_ts) / 1000 if curr_ts and start_ts else 0
+
+                    split_dur = curr_dur - last_dur
+                    actual_dist_m = curr_dist - last_dist
+                    actual_dist_mi = actual_dist_m / mile_in_m
+
+                    if split_dur > 0 and actual_dist_mi > 0:
+                        m_num = round(next_split_dist / mile_in_m, 1) if (next_split_dist / mile_in_m) % 1 != 0 else int(next_split_dist / mile_in_m)
+                        splits.append(build_split_entry(
+                            m_num, split_dur, actual_dist_mi, seg_gap_equiv_dist_m,
+                            seg_pwr_sum, seg_pwr_cnt, seg_hr_sum, seg_hr_cnt,
+                            seg_cad_sum, seg_cad_cnt, seg_elev_gain_m, seg_elev_loss_m
+                        ))
+
+                    last_dur = curr_dur
+                    last_dist = curr_dist
+                    seg_pwr_sum, seg_pwr_cnt = 0, 0
+                    seg_hr_sum, seg_hr_cnt = 0, 0
+                    seg_cad_sum, seg_cad_cnt = 0, 0
+                    seg_elev_gain_m = 0.0
+                    seg_elev_loss_m = 0.0
+                    seg_gap_equiv_dist_m = 0.0
+                    while next_split_dist <= curr_dist:
+                        next_split_dist += split_len * mile_in_m
+
+            # Flush any remaining GAP distance
+            if gap_anchor_dist is not None and last_known_dist is not None and last_known_dist > gap_anchor_dist and last_known_elev is not None:
+                ds = last_known_dist - gap_anchor_dist
+                de = last_known_elev - gap_anchor_elev
+                equiv = ds * minetti_gap_factor(de / ds)
+                seg_gap_equiv_dist_m += equiv
+                total_gap_equiv_dist_m += equiv
+
+            # Final partial split
+            if has_sum_dist and total_dist_m and total_dist_m > last_dist:
+                remain_m = total_dist_m - last_dist
+                remain_mi = remain_m / mile_in_m
+                if remain_mi > 0.05:
+                    remain_dur = total_dur_s - last_dur
+                    if remain_dur > 0:
+                        m_num = round(total_dist_m / mile_in_m, 1)
+                        splits.append(build_split_entry(
+                            m_num, remain_dur, remain_mi, seg_gap_equiv_dist_m,
+                            seg_pwr_sum, seg_pwr_cnt, seg_hr_sum, seg_hr_cnt,
+                            seg_cad_sum, seg_cad_cnt, seg_elev_gain_m, seg_elev_loss_m
+                        ))
+        except Exception as split_err:
+            logger.error(f"Error calculating splits: {split_err}")
+
+        # Running-specific summary telemetry
+        active_dur_s = total_dur_s or 0
+        moving_dur_s = summary.get('movingDuration') or activity_info.get('movingDuration')
+        if not moving_dur_s and (run_time_s + walk_time_s) > 0:
+            moving_dur_s = round(run_time_s + walk_time_s)
+        elapsed_dur_s = summary.get('elapsedDuration') or activity_info.get('elapsedDuration')
+        if not elapsed_dur_s and len(charts['timestamps']) > 1:
+            elapsed_dur_s = (charts['timestamps'][-1] - charts['timestamps'][0]) / 1000.0
+
+        moving_pace_str = format_pace_sec(moving_dur_s / (total_dist_m / 1609.34)) if moving_dur_s and total_dist_m and total_dist_m > 50 else avg_pace_str
+        overall_gap_pace_str = avg_pace_str
+        if total_gap_equiv_dist_m > 0 and active_dur_s > 0:
+            overall_gap_pace_str = format_pace_sec(active_dur_s / (total_gap_equiv_dist_m / 1609.34))
+
+        raw_stride = summary.get('avgStrideLength') or activity_info.get('avgStrideLength')
+        stride_length_m = None
+        if raw_stride:
+            rs = float(raw_stride)
+            stride_length_m = round(rs / 100.0 if rs > 5 else rs, 2)
+
+        elev_gain_ft = round((summary.get('elevationGain') or activity_info.get('elevationGain') or 0) * 3.28084)
+        elev_loss_ft = round((summary.get('elevationLoss') or activity_info.get('elevationLoss') or 0) * 3.28084)
+        gct_ms = round(float(summary.get('avgGroundContactTime'))) if summary.get('avgGroundContactTime') else None
+        vert_osc_cm = round(float(summary.get('avgVerticalOscillation')), 1) if summary.get('avgVerticalOscillation') else None
+        aerobic_te = round(float(summary.get('aerobicTrainingEffect')), 1) if summary.get('aerobicTrainingEffect') is not None else None
+        anaerobic_te = round(float(summary.get('anaerobicTrainingEffect')), 1) if summary.get('anaerobicTrainingEffect') is not None else None
+        vo2_max = round(float(summary.get('vO2MaxValue')), 1) if summary.get('vO2MaxValue') else None
+        total_steps = int(summary.get('steps')) if summary.get('steps') else None
+
+        cad_unit_label = "spm" if is_running else "rpm"
         telemetry = {
+            'v': 3,
             'speed': {
                 'avg_mph': avg_speed_mph,
                 'max_mph': max_speed_mph,
                 'display': speed_display
+            },
+            'running': {
+                'avg_pace_str': avg_pace_str,
+                'moving_pace_str': moving_pace_str,
+                'best_pace_str': best_pace_str,
+                'gap_pace_str': overall_gap_pace_str,
+                'active_duration_s': round(active_dur_s),
+                'moving_duration_s': round(moving_dur_s) if moving_dur_s else round(active_dur_s),
+                'elapsed_duration_s': round(elapsed_dur_s) if elapsed_dur_s else round(active_dur_s),
+                'run_time_s': round(run_time_s),
+                'walk_time_s': round(walk_time_s),
+                'stop_time_s': round(stop_time_s),
+                'elev_gain_ft': elev_gain_ft,
+                'elev_loss_ft': elev_loss_ft,
+                'stride_length_m': stride_length_m,
+                'gct_ms': gct_ms,
+                'vert_osc_cm': vert_osc_cm,
+                'aerobic_te': aerobic_te,
+                'anaerobic_te': anaerobic_te,
+                'vo2_max': vo2_max,
+                'steps': total_steps
             },
             'normalized_power': norm_power,
             'ftp': ftp,
@@ -5068,146 +5361,12 @@ def get_activity_details(activity_id):
             'cadence': {
                 'avg_rpm': avg_cad,
                 'max_rpm': max_cad,
-                'display': f"Avg: {avg_cad} rpm | Max: {max_cad} rpm" if avg_cad and max_cad else (f"{avg_cad} rpm" if avg_cad else "--")
+                'display': f"Avg: {avg_cad} {cad_unit_label} | Max: {max_cad} {cad_unit_label}" if avg_cad and max_cad else (f"{avg_cad} {cad_unit_label}" if avg_cad else "--")
             },
             'weather': weather_data,
             'power_zones': power_zones,
             'hr_zones': hr_zones
         }
-
-        # Enhanced Splits Logic (5-mile for cycling, 1-mile for running)
-        split_len = 5 if is_cycling else 1
-        splits = []
-        try:
-            if 'sumDistance' in key_map:
-                mile_in_m = 1609.34
-                next_split_dist = split_len * mile_in_m
-                last_dur = 0
-                last_dist = 0
-                start_ts = charts['timestamps'][0] if charts['timestamps'] else 0
-                
-                seg_pwr_sum, seg_pwr_cnt = 0, 0
-                seg_hr_sum, seg_hr_cnt = 0, 0
-                seg_cad_sum, seg_cad_cnt = 0, 0
-                seg_elev_gain_m = 0.0
-                last_elev = None
-
-                for m in metrics_list:
-                    row = m.get('metrics')
-                    if not row: continue
-
-                    pwr = get_val(row, 'directPower')
-                    if pwr is not None and pwr >= 0:
-                        seg_pwr_sum += pwr; seg_pwr_cnt += 1
-
-                    hr = get_val(row, 'directHeartRate')
-                    if hr is not None and hr > 0:
-                        seg_hr_sum += hr; seg_hr_cnt += 1
-
-                    cad = get_val(row, 'directBikeCadence')
-                    if cad is None: cad = get_val(row, 'directDoubleCadence')
-                    if cad is None: cad = get_val(row, 'directRunCadence')
-                    if cad is None: cad = get_val(row, 'directFractionalCadence')
-                    if cad is not None and cad >= 0:
-                        seg_cad_sum += cad; seg_cad_cnt += 1
-
-                    elev = get_val(row, 'directElevation')
-                    if elev is not None:
-                        if last_elev is not None and elev > last_elev:
-                            seg_elev_gain_m += (elev - last_elev)
-                        last_elev = elev
-
-                    curr_dist = get_val(row, 'sumDistance')
-                    if curr_dist and curr_dist >= next_split_dist:
-                        curr_dur = get_val(row, 'sumDuration')
-                        if curr_dur is None:
-                            ts = get_val(row, 'directTimestamp')
-                            curr_dur = (ts - start_ts) / 1000 if ts and start_ts else 0
-
-                        split_dur = curr_dur - last_dur
-                        actual_dist_m = curr_dist - last_dist
-                        actual_dist_mi = actual_dist_m / mile_in_m
-
-                        if split_dur > 0 and actual_dist_mi > 0:
-                            speed_mph = actual_dist_mi / (split_dur / 3600.0)
-                            if is_cycling:
-                                pace_str = f"{speed_mph:.1f} mph"
-                            else:
-                                pace_val = split_dur / actual_dist_mi
-                                pace_str = f"{int(pace_val//60)}:{int(pace_val%60):02d}"
-
-                            avg_pwr = round(seg_pwr_sum / seg_pwr_cnt) if seg_pwr_cnt > 0 else None
-                            avg_hr_split = round(seg_hr_sum / seg_hr_cnt) if seg_hr_cnt > 0 else None
-                            avg_cad_split = round(seg_cad_sum / seg_cad_cnt) if seg_cad_cnt > 0 else None
-                            elev_ft = round(seg_elev_gain_m * 3.28084)
-
-                            m_num = round(next_split_dist / mile_in_m, 1) if (next_split_dist / mile_in_m) % 1 != 0 else int(next_split_dist / mile_in_m)
-                            splits.append({
-                                'mile': m_num,
-                                'split_label': f"Mile {m_num}",
-                                'duration': split_dur,
-                                'time_str': format_duration_sec(split_dur),
-                                'pace_str': pace_str,
-                                'speed_mph': round(speed_mph, 1),
-                                'speed_str': f"{speed_mph:.1f} mph" if is_cycling else pace_str,
-                                'avg_power': avg_pwr,
-                                'avg_power_str': f"{avg_pwr} W" if avg_pwr is not None else "--",
-                                'elev_gain_ft': elev_ft,
-                                'elev_gain_str': f"+{elev_ft} ft" if elev_ft > 0 else "0 ft",
-                                'avg_hr': avg_hr_split,
-                                'avg_hr_str': f"{avg_hr_split} bpm" if avg_hr_split is not None else "--",
-                                'avg_cadence': avg_cad_split,
-                                'avg_cadence_str': f"{avg_cad_split} rpm" if avg_cad_split is not None else "--"
-                            })
-
-                        last_dur = curr_dur
-                        last_dist = curr_dist
-                        seg_pwr_sum, seg_pwr_cnt = 0, 0
-                        seg_hr_sum, seg_hr_cnt = 0, 0
-                        seg_cad_sum, seg_cad_cnt = 0, 0
-                        seg_elev_gain_m = 0.0
-                        while next_split_dist <= curr_dist:
-                            next_split_dist += split_len * mile_in_m
-
-                # Final partial split
-                if total_dist_m and total_dist_m > last_dist:
-                    remain_m = total_dist_m - last_dist
-                    remain_mi = remain_m / mile_in_m
-                    if remain_mi > 0.05:
-                        remain_dur = total_dur_s - last_dur
-                        if remain_dur > 0:
-                            speed_mph = remain_mi / (remain_dur / 3600.0)
-                            if is_cycling:
-                                pace_str = f"{speed_mph:.1f} mph"
-                            else:
-                                pace_pm = remain_dur / remain_mi
-                                pace_str = f"{int(pace_pm//60)}:{int(pace_pm%60):02d}"
-
-                            avg_pwr = round(seg_pwr_sum / seg_pwr_cnt) if seg_pwr_cnt > 0 else None
-                            avg_hr_split = round(seg_hr_sum / seg_hr_cnt) if seg_hr_cnt > 0 else None
-                            avg_cad_split = round(seg_cad_sum / seg_cad_cnt) if seg_cad_cnt > 0 else None
-                            elev_ft = round(seg_elev_gain_m * 3.28084)
-
-                            m_num = round(total_dist_m / mile_in_m, 1)
-                            splits.append({
-                                'mile': m_num,
-                                'split_label': f"Mile {m_num}",
-                                'duration': remain_dur,
-                                'time_str': format_duration_sec(remain_dur),
-                                'pace_str': pace_str,
-                                'speed_mph': round(speed_mph, 1),
-                                'speed_str': f"{speed_mph:.1f} mph" if is_cycling else pace_str,
-                                'avg_power': avg_pwr,
-                                'avg_power_str': f"{avg_pwr} W" if avg_pwr is not None else "--",
-                                'elev_gain_ft': elev_ft,
-                                'elev_gain_str': f"+{elev_ft} ft" if elev_ft > 0 else "0 ft",
-                                'avg_hr': avg_hr_split,
-                                'avg_hr_str': f"{avg_hr_split} bpm" if avg_hr_split is not None else "--",
-                                'avg_cadence': avg_cad_split,
-                                'avg_cadence_str': f"{avg_cad_split} rpm" if avg_cad_split is not None else "--"
-                            })
-        except Exception as split_err:
-            logger.error(f"Error calculating splits: {split_err}")
 
         # Prepare polyline
         lat_col = [get_val(m.get('metrics', {}), 'directLatitude') for m in metrics_list]

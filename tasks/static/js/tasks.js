@@ -182,21 +182,28 @@
         return data;
     }
 
-    let garminSyncPollScheduled = false;
+    let garminSyncPollAttempts = 0;
+    let garminSyncPollTimer = null;
 
     async function loadState() {
         appState = await apiFetch("/tasks/api/state");
         renderAll();
-        if (appState && appState.garmin_syncing && !garminSyncPollScheduled) {
-            garminSyncPollScheduled = true;
-            setTimeout(async () => {
+        if (appState && appState.garmin_syncing && garminSyncPollAttempts < 3 && !garminSyncPollTimer) {
+            garminSyncPollAttempts += 1;
+            garminSyncPollTimer = setTimeout(async () => {
+                garminSyncPollTimer = null;
                 try {
                     appState = await apiFetch("/tasks/api/state");
                     renderAll();
+                    if (appState && appState.garmin_syncing && garminSyncPollAttempts < 3) {
+                        loadState();
+                    }
                 } catch (e) {
                     // Ignore transient background refresh errors
                 }
-            }, 6000);
+            }, 5000);
+        } else if (appState && !appState.garmin_syncing) {
+            garminSyncPollAttempts = 0;
         }
     }
 

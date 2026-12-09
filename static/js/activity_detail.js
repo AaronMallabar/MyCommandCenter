@@ -94,21 +94,33 @@ window.renderStage = function (data, basic, num) {
     div.style.borderTop = '1px solid rgba(255,255,255,0.05)';
     div.style.marginBottom = '2rem';
 
+    const formatPaceMinMi = (speedMps) => {
+        if (!speedMps || isNaN(speedMps) || speedMps <= 0.3) return '--';
+        const sec = 1609.34 / Number(speedMps);
+        if (sec > 3600) return '--';
+        let m = Math.floor(sec / 60);
+        let s = Math.round(sec % 60);
+        if (s === 60) { m += 1; s = 0; }
+        return `${m}:${String(s).padStart(2, '0')}`;
+    };
+
     // Context-aware labels & Base metrics
     const distLabel = isStrength ? 'Calories' : 'Distance';
     const rawDist = summary.distance != null ? summary.distance : (basic.distance != null ? basic.distance : (data.distance != null ? data.distance : null));
+    const distMiNum = rawDist != null && !isNaN(rawDist) ? Number(rawDist) / 1609.34 : null;
+    const distKmNum = rawDist != null && !isNaN(rawDist) ? Number(rawDist) / 1000 : null;
     const distValue = isStrength 
         ? ((summary.calories || basic.calories || '--') + ' kcal') 
-        : (rawDist != null && !isNaN(rawDist) ? (Number(rawDist) / 1609.34).toFixed(2) + ' mi' : '-- mi');
+        : (distMiNum != null ? distMiNum.toFixed(2) + ' mi' : '-- mi');
 
     const durLabel = 'Duration';
     const rawDur = summary.duration != null ? summary.duration : (basic.duration != null ? basic.duration : (data.duration != null ? data.duration : (summary.movingDuration || basic.movingDuration || null)));
-    const durValue = rawDur != null && !isNaN(rawDur) ? Math.round(Number(rawDur) / 60) + ' min' : '-- min';
+    const durValue = rawDur != null && !isNaN(rawDur) ? window.formatDuration(Number(rawDur)) : '--:--';
 
     const paceLabel = isStrength ? 'Work Time' : (isCycle ? 'Speed' : 'Pace');
     const workTimeS = summary.movingDuration || basic.movingDuration || summary.activeTime || (data.exercise_sets?.exerciseSets?.filter(s => s.setType === 'ACTIVE').reduce((sum, s) => sum + (s.duration || 0), 0)) || 0;
     
-    // Speed: support Avg & Max speed
+    // Speed / Pace
     const rawAvgSpeed = summary.averageSpeed != null ? summary.averageSpeed : (basic.averageSpeed != null ? basic.averageSpeed : (data.avg_speed != null ? data.avg_speed : null));
     const rawMaxSpeed = summary.maxSpeed != null ? summary.maxSpeed : (basic.maxSpeed != null ? basic.maxSpeed : (data.max_speed != null ? data.max_speed : null));
     
@@ -119,9 +131,16 @@ window.renderStage = function (data, basic, num) {
         ? telem.speed.max_mph 
         : (rawMaxSpeed != null && !isNaN(rawMaxSpeed) ? (Number(rawMaxSpeed) * 2.23694).toFixed(1) : null);
 
+    const runTelem = telem.running || {};
+    const avgPaceStr = runTelem.avg_pace_str || (data.avg_pace_str && data.avg_pace_str !== '--' ? data.avg_pace_str : formatPaceMinMi(rawAvgSpeed));
+    const bestPaceStr = runTelem.best_pace_str || formatPaceMinMi(rawMaxSpeed);
+    const gapPaceStr = runTelem.gap_pace_str || avgPaceStr;
+
     const paceValue = isStrength
-        ? (workTimeS ? Math.round(workTimeS / 60) + ' min' : '--')
-        : (avgSpeedMph ? `${avgSpeedMph} mph` : (data.avg_pace_str || '--'));
+        ? (workTimeS ? window.formatDuration(workTimeS) : '--')
+        : (isRun
+            ? (avgPaceStr && avgPaceStr !== '--' ? `${avgPaceStr} /mi` : '--')
+            : (avgSpeedMph ? `${avgSpeedMph} mph` : (data.avg_pace_str || '--')));
 
     // Telemetry and load metrics
     const normPower = summary.normalizedPower || summary.normPower || telem.normalized_power;
@@ -221,8 +240,128 @@ window.renderStage = function (data, basic, num) {
                 ` : ''}
             </div>
         `;
+    } else if (isRun) {
+        const activeDurS = runTelem.active_duration_s || (rawDur ? Math.round(Number(rawDur)) : 0);
+        const movingDurS = runTelem.moving_duration_s || (summary.movingDuration ? Math.round(Number(summary.movingDuration)) : activeDurS);
+        const elapsedDurS = runTelem.elapsed_duration_s || (summary.elapsedDuration ? Math.round(Number(summary.elapsedDuration)) : activeDurS);
+        const runTimeS = runTelem.run_time_s || 0;
+        const walkTimeS = runTelem.walk_time_s || 0;
+        const elevGainFt = runTelem.elev_gain_ft != null ? runTelem.elev_gain_ft : (summary.elevationGain ? Math.round(summary.elevationGain * 3.28084) : 0);
+        const elevLossFt = runTelem.elev_loss_ft != null ? runTelem.elev_loss_ft : (summary.elevationLoss ? Math.round(summary.elevationLoss * 3.28084) : 0);
+        const runAvgCad = avgCad ? (avgCad < 120 ? Math.round(avgCad * 2) : Math.round(avgCad)) : null;
+        const runMaxCad = maxCad ? (maxCad < 120 ? Math.round(maxCad * 2) : Math.round(maxCad)) : null;
+        const strideLenM = runTelem.stride_length_m;
+        const gctMs = runTelem.gct_ms;
+        const vertOscCm = runTelem.vert_osc_cm;
+        const aerobicTe = runTelem.aerobic_te;
+        const anaerobicTe = runTelem.anaerobic_te;
+        const vo2Max = runTelem.vo2_max;
+
+        const durSubParts = [];
+        if (movingDurS && Math.abs(movingDurS - activeDurS) >= 3) durSubParts.push(`Moving: ${window.formatDuration(movingDurS)}`);
+        if (elapsedDurS && Math.abs(elapsedDurS - activeDurS) >= 3) durSubParts.push(`Elapsed: ${window.formatDuration(elapsedDurS)}`);
+        const durSubText = durSubParts.length ? durSubParts.join(' • ') : 'Active Timer';
+
+        const paceSubParts = [];
+        if (gapPaceStr && gapPaceStr !== '--') paceSubParts.push(`GAP: ${gapPaceStr}`);
+        if (bestPaceStr && bestPaceStr !== '--') paceSubParts.push(`Best: ${bestPaceStr}`);
+
+        summaryCardsHtml = `
+            <div class="activity-detail-grid running-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 0.85rem; margin: 1.5rem 0;">
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Distance</div>
+                    <div class="activity-detail-value" style="font-size: 1.25rem; font-weight: 800; color: #fff; margin-top: 0.2rem;">${distValue}</div>
+                    ${distKmNum != null ? `<div style="font-size: 0.7rem; color: var(--text-secondary); margin-top: 0.2rem;">${distKmNum.toFixed(2)} km</div>` : ''}
+                </div>
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Active Timer vs Moving vs Elapsed Wall Time">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Active Time</div>
+                    <div class="activity-detail-value" style="font-size: 1.25rem; font-weight: 800; color: #fff; margin-top: 0.2rem; font-variant-numeric: tabular-nums;">${durValue}</div>
+                    <div style="font-size: 0.68rem; color: var(--text-secondary); margin-top: 0.2rem;">${durSubText}</div>
+                </div>
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Average Pace, Grade Adjusted Pace (GAP), and Best Pace (min/mile)">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Avg Pace</div>
+                    <div class="activity-detail-value" style="font-size: 1.25rem; font-weight: 800; color: var(--accent-color); margin-top: 0.2rem; font-variant-numeric: tabular-nums;">
+                        ${avgPaceStr && avgPaceStr !== '--' ? `${avgPaceStr} <span style="font-size: 0.7rem; opacity: 0.8;">/mi</span>` : '--'}
+                    </div>
+                    ${paceSubParts.length ? `<div style="font-size: 0.68rem; color: #34d399; font-weight: 600; margin-top: 0.2rem;">${paceSubParts.join(' • ')}</div>` : ''}
+                </div>
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Cardiac Ceiling (Average & Peak HR)">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Heart Rate</div>
+                    <div class="activity-detail-value" style="font-size: 0.95rem; font-weight: 800; color: #f87171; margin-top: 0.35rem; line-height: 1.3;">
+                        ${avgHR ? `Avg: ${Math.round(avgHR)}` : '--'}${maxHR ? ` | Max: ${Math.round(maxHR)}` : ''} <span style="font-size: 0.7rem; opacity: 0.8;">bpm</span>
+                    </div>
+                </div>
+                ${(runTimeS > 0 || walkTimeS > 0) ? `
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Time spent Running vs Walking">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Run / Walk</div>
+                    <div class="activity-detail-value" style="font-size: 0.95rem; font-weight: 800; color: #fff; margin-top: 0.35rem; line-height: 1.3; font-variant-numeric: tabular-nums;">
+                        <span style="color: #4ade80;">${window.formatDuration(runTimeS)}</span> / <span style="color: #fbbf24;">${window.formatDuration(walkTimeS)}</span>
+                    </div>
+                    <div style="font-size: 0.68rem; color: var(--text-secondary); margin-top: 0.2rem;">
+                        ${(runTimeS + walkTimeS) > 0 ? Math.round((walkTimeS / (runTimeS + walkTimeS)) * 100) + '% walking' : ''}
+                    </div>
+                </div>
+                ` : ''}
+                ${runAvgCad ? `
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Running Cadence (Steps Per Minute)">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Cadence</div>
+                    <div class="activity-detail-value" style="font-size: 0.95rem; font-weight: 800; color: #38bdf8; margin-top: 0.35rem; line-height: 1.3;">
+                        Avg: ${runAvgCad}${runMaxCad ? ` | Max: ${runMaxCad}` : ''} <span style="font-size: 0.7rem; opacity: 0.8;">spm</span>
+                    </div>
+                </div>
+                ` : ''}
+                ${(elevGainFt > 0 || elevLossFt > 0) ? `
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Total Elevation Gain & Loss">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Elevation</div>
+                    <div class="activity-detail-value" style="font-size: 0.95rem; font-weight: 800; color: #34d399; margin-top: 0.35rem; line-height: 1.3;">
+                        +${elevGainFt} ft <span style="color: var(--text-secondary); font-weight: 600;">/ -${elevLossFt} ft</span>
+                    </div>
+                </div>
+                ` : ''}
+                ${(strideLenM || gctMs || vertOscCm) ? `
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Running Dynamics">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Dynamics</div>
+                    <div class="activity-detail-value" style="font-size: 0.95rem; font-weight: 800; color: #fff; margin-top: 0.35rem; line-height: 1.3;">
+                        ${strideLenM ? `Stride: ${strideLenM} m` : (gctMs ? `GCT: ${gctMs} ms` : `${vertOscCm} cm`)}
+                    </div>
+                    ${(gctMs || vertOscCm) ? `<div style="font-size: 0.68rem; color: var(--text-secondary); margin-top: 0.2rem;">${[gctMs ? `GCT: ${gctMs}ms` : null, vertOscCm ? `VO: ${vertOscCm}cm` : null].filter(Boolean).join(' • ')}</div>` : ''}
+                </div>
+                ` : ''}
+                ${normPower ? `
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Running Power">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Norm Power</div>
+                    <div class="activity-detail-value" style="font-size: 1.25rem; font-weight: 800; color: #fbbf24; margin-top: 0.2rem;">
+                        ${Math.round(normPower)} <span style="font-size: 0.7rem; opacity: 0.8; font-weight: normal;">W</span>
+                    </div>
+                </div>
+                ` : ''}
+                ${(aerobicTe != null || vo2Max) ? `
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Garmin Training Effect & VO2 Max">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Training Effect</div>
+                    <div class="activity-detail-value" style="font-size: 0.95rem; font-weight: 800; color: #a855f7; margin-top: 0.35rem; line-height: 1.3;">
+                        ${aerobicTe != null ? `Aer: ${aerobicTe}` : ''}${anaerobicTe != null ? ` | Ana: ${anaerobicTe}` : ''}
+                    </div>
+                    ${vo2Max ? `<div style="font-size: 0.68rem; color: var(--text-secondary); margin-top: 0.2rem;">VO2 Max: ${vo2Max}</div>` : ''}
+                </div>
+                ` : ''}
+                ${calories ? `
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Calories</div>
+                    <div class="activity-detail-value" style="font-size: 1.25rem; font-weight: 800; color: #fff; margin-top: 0.2rem;">${Math.round(calories)} <span style="font-size: 0.7rem; opacity: 0.8; font-weight: normal;">kcal</span></div>
+                </div>
+                ` : ''}
+                ${weather && weather.display ? `
+                <div class="activity-detail-card weather-card" style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); padding: 0.85rem; border-radius: 0.85rem; text-align: center; grid-column: span 2;" title="Weather & Wind during run">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: #10b981; text-transform: uppercase; font-weight: 800; letter-spacing: 0.05em;">Weather &amp; Wind</div>
+                    <div class="activity-detail-value" style="font-size: 0.95rem; font-weight: 800; color: #6ee7b7; margin-top: 0.35rem;">
+                        🌤️ ${weather.display}
+                    </div>
+                </div>
+                ` : ''}
+            </div>
+        `;
     } else {
-        // Standard view for running / others
+        // Standard view for strength / others
         summaryCardsHtml = `
             <div class="activity-detail-grid">
                 <div class="activity-detail-card"><div class="activity-detail-label">${distLabel}</div><div class="activity-detail-value">${distValue}</div></div>
@@ -258,13 +397,18 @@ window.renderStage = function (data, basic, num) {
                             <tr style="background: rgba(30, 41, 59, 0.7);">
                                 <th style="padding: 0.75rem 1rem; text-align: left;">Split</th>
                                 <th style="padding: 0.75rem 1rem; text-align: left;">Time</th>
-                                <th style="padding: 0.75rem 1rem; text-align: left;">${isCycle ? 'Speed' : 'Pace'}</th>
+                                <th style="padding: 0.75rem 1rem; text-align: left;">${isCycle ? 'Speed' : 'Pace (/mi)'}</th>
                                 ${isCycle ? `
                                 <th style="padding: 0.75rem 1rem; text-align: right;">Avg Power</th>
                                 <th style="padding: 0.75rem 1rem; text-align: right;">Elev Gain</th>
                                 <th style="padding: 0.75rem 1rem; text-align: right;">Avg HR</th>
                                 <th style="padding: 0.75rem 1rem; text-align: right;">Cadence</th>
-                                ` : ''}
+                                ` : `
+                                <th style="padding: 0.75rem 1rem; text-align: right;" title="Grade Adjusted Pace (equivalent flat pace)">GAP (/mi)</th>
+                                <th style="padding: 0.75rem 1rem; text-align: right;">Elev Gain</th>
+                                <th style="padding: 0.75rem 1rem; text-align: right;">Avg HR</th>
+                                <th style="padding: 0.75rem 1rem; text-align: right;">Cadence</th>
+                                `}
                             </tr>
                         </thead>
                         <tbody>
@@ -276,8 +420,8 @@ window.renderStage = function (data, basic, num) {
                                     <td style="padding: 0.75rem 1rem; font-variant-numeric: tabular-nums; color: var(--text-secondary); font-weight: 600;">
                                         ${s.time_str || window.formatDuration(s.duration)}
                                     </td>
-                                    <td style="padding: 0.75rem 1rem; font-weight: 700; color: var(--accent-color);">
-                                        ${s.speed_str || s.pace_str}
+                                    <td style="padding: 0.75rem 1rem; font-weight: 700; color: var(--accent-color); font-variant-numeric: tabular-nums;">
+                                        ${isCycle ? (s.speed_str || s.pace_str) : (s.pace_str || '--')}
                                     </td>
                                     ${isCycle ? `
                                     <td style="padding: 0.75rem 1rem; text-align: right; font-weight: 700; color: #fbbf24;">
@@ -292,7 +436,20 @@ window.renderStage = function (data, basic, num) {
                                     <td style="padding: 0.75rem 1rem; text-align: right; color: #38bdf8; font-weight: 600;">
                                         ${s.avg_cadence_str || (s.avg_cadence ? s.avg_cadence + ' rpm' : '--')}
                                     </td>
-                                    ` : ''}
+                                    ` : `
+                                    <td style="padding: 0.75rem 1rem; text-align: right; font-weight: 700; color: #34d399; font-variant-numeric: tabular-nums;">
+                                        ${s.gap_pace_str || s.pace_str || '--'}
+                                    </td>
+                                    <td style="padding: 0.75rem 1rem; text-align: right; color: #a7f3d0; font-weight: 600;">
+                                        ${s.elev_gain_str || (s.elev_gain_ft ? '+' + s.elev_gain_ft + ' ft' : '0 ft')}
+                                    </td>
+                                    <td style="padding: 0.75rem 1rem; text-align: right; color: #f87171; font-weight: 600;">
+                                        ${s.avg_hr_str || (s.avg_hr ? s.avg_hr + ' bpm' : '--')}
+                                    </td>
+                                    <td style="padding: 0.75rem 1rem; text-align: right; color: #38bdf8; font-weight: 600;">
+                                        ${s.avg_cadence_str || (s.avg_cadence ? s.avg_cadence + ' spm' : '--')}
+                                    </td>
+                                    `}
                                 </tr>
                             `).join('')}
                         </tbody>
@@ -593,8 +750,8 @@ window.renderStage = function (data, basic, num) {
                     <div class="stat-unit"><div class="stat-label">Dist</div><div id="${prefix}-stat-dist" class="stat-val">--</div></div>
                     <div class="stat-unit"><div class="stat-label">Avg Pwr</div><div id="${prefix}-stat-power" class="stat-val">--</div></div>
                     <div class="stat-unit"><div class="stat-label">Avg HR</div><div id="${prefix}-stat-hr" class="stat-val">--</div></div>
-                    <div class="stat-unit"><div class="stat-label">Avg Speed</div><div id="${prefix}-stat-speed" class="stat-val">--</div></div>
-                    <div class="stat-unit"><div class="stat-label">Avg RPM</div><div id="${prefix}-stat-cadence" class="stat-val">--</div></div>
+                    <div class="stat-unit"><div class="stat-label">${isRun ? 'Avg Pace' : 'Avg Speed'}</div><div id="${prefix}-stat-speed" class="stat-val">--</div></div>
+                    <div class="stat-unit"><div class="stat-label">${isRun ? 'Avg SPM' : 'Avg RPM'}</div><div id="${prefix}-stat-cadence" class="stat-val">--</div></div>
                 </div>
                 <button onclick="window.clearSelection('${prefix}')" style="margin-top: 1rem; width: 100%; padding: 0.4rem; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 0.5rem; color: #94a3b8; font-size: 0.7rem; cursor: pointer;">Clear Selection</button>
             </div>

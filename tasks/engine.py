@@ -957,7 +957,7 @@ def _count_garmin_week_workouts(today):
                     if not isinstance(act, dict):
                         continue
                     aid = str(act.get("activityId") or act.get("startTimeLocal") or f"{d_str}_{act.get('activityName', '')}")
-                    at = act.get("activityType")
+                    at = act.get("activityType") or act.get("activityTypeDTO")
                     tk = str(at.get("typeKey", "") if isinstance(at, dict) else (at or "")).lower()
                     if any(k in tk for k in ("cycling", "cycl", "bike", "biking", "virtual_ride", "indoor_cycling")):
                         rides.add(aid)
@@ -981,20 +981,33 @@ def _count_garmin_week_workouts(today):
 
 def _detect_fitness_link(task):
     """Classify an active habit into one of the 4 Fitness-linked trackers, or return None."""
-    if task.get("status") != "active" or task.get("section") != "habits":
+    if task.get("status") != "active":
         return None
     low = (task.get("title") or "").lower()
     stype = task.get("schedule_type", "one_off")
+    section = task.get("section", "habits")
 
-    is_weekly_ctx = stype in ("weekly_target", "weekly") or any(k in low for k in ("weekly", "a week", "per week"))
-    has_run = any(k in low for k in ("run", "jog", "5k", "10k"))
+    is_weekly_ctx = (
+        stype in ("weekly_target", "weekly")
+        or any(k in low for k in ("weekly", "a week", "per week", "/wk", "/week", "per wk", "this week"))
+        or bool(re.search(r"\b(wk|week)\b", low))
+    )
+    has_run = any(k in low for k in ("run", "jog", "5k", "10k", "treadmill", "marathon"))
     has_bike = any(k in low for k in ("bike", "ride", "cycl", "zwift"))
+
+    # Allow weekly run/bike goals even if placed outside 'habits', but keep daily trackers in 'habits'
+    if section != "habits" and not (is_weekly_ctx and (has_run or has_bike)):
+        return None
+
     if is_weekly_ctx and (has_run or has_bike):
         if has_run and has_bike:
             return "run_and_bike", {}
         if has_run:
             return "run", {}
         return "bike", {}
+
+    if section != "habits":
+        return None
 
     if any(k in low for k in ("log food", "food log", "log meal", "3 meal", "meals", "track food", "track meal")):
         return "meals", {"require_three": ("3" in low or "all meal" in low or "meals" in low)}
@@ -1098,7 +1111,7 @@ def _apply_auto_weekly_progress(t, completions, today, garmin_cnt, cur_week_cnt,
         new_streak = max(1, int(t.get("streak", 0) or 0) + 1)
         t["streak"] = new_streak
         t["best_streak"] = max(int(t.get("best_streak", 0) or 0), new_streak)
-        rec["completed_sections"][tid] = "habits"
+        rec["completed_sections"][tid] = t.get("section") or "habits"
         rec["completed_count"] = len(rec["completed_sections"])
     t["total_completions"] = int(t.get("total_completions", 0) or 0) + actual_add
     t["last_completed_date"] = today_str
@@ -1181,9 +1194,9 @@ def sync_external_habit_progress(tasks, completions, today):
                 "met": runs_week >= w_target,
             }
             if can_mutate:
-                if stype == "weekly_target" and runs_week > 0:
+                if stype in ("weekly_target", "weekly") and runs_week > 0:
                     changed = _apply_auto_weekly_progress(t, completions, today, runs_week, week_counts_map.get(tid, 0), "garmin") or changed
-                elif stype != "weekly_target" and runs_week >= w_target:
+                elif stype not in ("weekly_target", "weekly") and runs_week >= w_target:
                     changed = _apply_auto_daily_progress(t, completions, today, tpd, "garmin") or changed
 
         elif kind == "bike":
@@ -1194,9 +1207,9 @@ def sync_external_habit_progress(tasks, completions, today):
                 "met": rides_week >= w_target,
             }
             if can_mutate:
-                if stype == "weekly_target" and rides_week > 0:
+                if stype in ("weekly_target", "weekly") and rides_week > 0:
                     changed = _apply_auto_weekly_progress(t, completions, today, rides_week, week_counts_map.get(tid, 0), "garmin") or changed
-                elif stype != "weekly_target" and rides_week >= w_target:
+                elif stype not in ("weekly_target", "weekly") and rides_week >= w_target:
                     changed = _apply_auto_daily_progress(t, completions, today, tpd, "garmin") or changed
 
         elif kind == "run_and_bike":
