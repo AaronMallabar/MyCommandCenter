@@ -16,7 +16,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Lexend:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=13">
+    <link rel="stylesheet" href="{{ url_for('tasks.static', filename='css/tasks.css') }}?v=14">
 </head>
 <body>
     <canvas id="confetti-canvas" aria-hidden="true"></canvas>
@@ -61,7 +61,7 @@
                 </svg>
                 <div class="ring-center">
                     <span class="ring-fraction" id="hero-fraction">0/0</span>
-                    <span class="ring-label">Today</span>
+                    <span class="ring-label" id="hero-ring-label">Today</span>
                 </div>
             </div>
 
@@ -72,7 +72,14 @@
                             <h1>Task Manager</h1>
                             <span class="streak-pill" id="hero-streak">🔥 0d</span>
                         </div>
-                        <div class="hero-date" id="hero-date-label">Today</div>
+                        <div class="hero-date-row">
+                            <span class="hero-date" id="hero-date-label">Today</span>
+                            <div class="history-nav" id="history-nav">
+                                <button type="button" class="history-nav-btn" id="btn-prev-day" onclick="stepHistoryDate(-1)" title="Go back one day">◀ Yesterday</button>
+                                <button type="button" class="history-nav-btn" id="btn-next-day" onclick="stepHistoryDate(1)" title="Go forward one day" style="display:none;">▶</button>
+                                <button type="button" class="history-nav-btn history-today-btn" id="btn-back-today" onclick="jumpToToday()" title="Return to Today" style="display:none;">Back to Today</button>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -107,6 +114,9 @@
                 </div>
             </div>
         </section>
+
+        <!-- Past-Date History Editing Banner -->
+        <div id="history-banner-slot"></div>
 
         <!-- Contextual Planner Banner (Thu/Fri Weekend, Fri/Mon Work Week) -->
         <div id="planner-banner-slot"></div>
@@ -538,7 +548,7 @@
         </div>
     </div>
 
-    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=14"></script>
+    <script src="{{ url_for('tasks.static', filename='js/tasks.js') }}?v=15"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/companion.css') }}?v=7">
     <script src="{{ url_for('static', filename='js/companion_3d.js') }}?v=7"></script>
     <script src="{{ url_for('static', filename='js/companion.js') }}?v=7"></script>

@@ -3,6 +3,7 @@
 
     let appState = null;
     let statsCache = null;
+    let selectedDate = null;
     let activeTab = "today";
     let houseFilter = "all";
     let workProjectFilter = "all";
@@ -73,6 +74,14 @@
         if (parts.length !== 3) return isoStr;
         const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
         return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+    }
+
+    function shiftIsoDate(isoStr, deltaDays) {
+        const parts = (isoStr || "").split("-");
+        if (parts.length !== 3) return isoStr;
+        const d = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])));
+        d.setUTCDate(d.getUTCDate() + deltaDays);
+        return d.toISOString().slice(0, 10);
     }
 
     function showToast(msg) {
@@ -186,16 +195,18 @@
     let garminSyncPollTimer = null;
 
     async function loadState() {
-        appState = await apiFetch("/tasks/api/state");
+        const qs = selectedDate ? `?date=${encodeURIComponent(selectedDate)}` : "";
+        appState = await apiFetch(`/tasks/api/state${qs}`);
         renderAll();
-        if (appState && appState.garmin_syncing && garminSyncPollAttempts < 3 && !garminSyncPollTimer) {
+        if (!selectedDate && appState && appState.garmin_syncing && garminSyncPollAttempts < 3 && !garminSyncPollTimer) {
             garminSyncPollAttempts += 1;
             garminSyncPollTimer = setTimeout(async () => {
                 garminSyncPollTimer = null;
                 try {
-                    appState = await apiFetch("/tasks/api/state");
+                    const pollQs = selectedDate ? `?date=${encodeURIComponent(selectedDate)}` : "";
+                    appState = await apiFetch(`/tasks/api/state${pollQs}`);
                     renderAll();
-                    if (appState && appState.garmin_syncing && garminSyncPollAttempts < 3) {
+                    if (!selectedDate && appState && appState.garmin_syncing && garminSyncPollAttempts < 3) {
                         loadState();
                     }
                 } catch (e) {
@@ -207,9 +218,38 @@
         }
     }
 
+    window.stepHistoryDate = async function (deltaDays) {
+        if (!appState) return;
+        const realToday = appState.today;
+        const currentView = appState.active_date || realToday;
+        const nextDate = shiftIsoDate(currentView, deltaDays);
+        if (nextDate >= realToday) {
+            selectedDate = null;
+        } else {
+            selectedDate = nextDate;
+        }
+        try {
+            await loadState();
+        } catch (e) {
+            selectedDate = currentView === realToday ? null : currentView;
+            showToast(e.message);
+        }
+    };
+
+    window.jumpToToday = async function () {
+        if (!selectedDate) return;
+        selectedDate = null;
+        try {
+            await loadState();
+        } catch (e) {
+            showToast(e.message);
+        }
+    };
+
     function renderAll() {
         if (!appState) return;
         renderHero();
+        renderHistoryBanner();
         renderPlannerBanner();
         renderActiveTab();
     }
@@ -226,9 +266,28 @@
             ring.style.strokeDashoffset = (circ * (1 - pct / 100)).toFixed(2);
         }
 
+        const isPast = !!appState.is_past_date;
+        const activeDate = appState.active_date || appState.today;
+        const yesterdayStr = shiftIsoDate(appState.today, -1);
+        const isYesterday = isPast && activeDate === yesterdayStr;
+
+        const heroCard = document.querySelector(".hero-card");
+        if (heroCard) heroCard.classList.toggle("past-date-mode", isPast);
+
         document.getElementById("hero-fraction").textContent = `${done}/${due}`;
+        const ringLabel = document.getElementById("hero-ring-label");
+        if (ringLabel) {
+            ringLabel.textContent = isYesterday ? "Yesterday" : isPast ? "Past Day" : "Today";
+        }
         document.getElementById("hero-streak").textContent = `🔥 ${sum.streak || 0}d`;
-        document.getElementById("hero-date-label").textContent = formatDisplayDate(appState.today);
+        document.getElementById("hero-date-label").textContent = formatDisplayDate(activeDate);
+
+        const prevBtn = document.getElementById("btn-prev-day");
+        const nextBtn = document.getElementById("btn-next-day");
+        const todayBtn = document.getElementById("btn-back-today");
+        if (prevBtn) prevBtn.textContent = isPast ? "◀" : "◀ Yesterday";
+        if (nextBtn) nextBtn.style.display = isPast ? "inline-flex" : "none";
+        if (todayBtn) todayBtn.style.display = isPast ? "inline-flex" : "none";
 
         const sg = sum.section_goals || {};
         const hGoal = sg.habits || { points: 0, goal: 50, pct: 0 };
@@ -244,6 +303,28 @@
         setBar("habits", hGoal);
         setBar("house", lGoal);
         setBar("work", wGoal);
+    }
+
+    function renderHistoryBanner() {
+        const slot = document.getElementById("history-banner-slot");
+        if (!slot) return;
+        if (!appState || !appState.is_past_date) {
+            slot.innerHTML = "";
+            return;
+        }
+        const activeDate = appState.active_date;
+        const yesterdayStr = shiftIsoDate(appState.today, -1);
+        const dayName = activeDate === yesterdayStr ? "Yesterday" : formatDisplayDate(activeDate);
+        slot.innerHTML = `
+            <div class="history-banner">
+                <div class="history-banner-text">
+                    ⏪ <strong>Editing History: ${escapeHtml(dayName)}</strong> (${escapeHtml(formatDisplayDate(activeDate))}) — Check off or undo tasks you completed then.
+                </div>
+                <div class="history-banner-actions">
+                    <button type="button" class="cta-planner-btn" onclick="jumpToToday()">Return to Today</button>
+                </div>
+            </div>
+        `;
     }
 
     function renderPlannerBanner() {
@@ -1165,14 +1246,17 @@
 
     window.handleDismissToday = async function (taskId, undo = false) {
         try {
+            const body = { undo: !!undo };
+            if (selectedDate) body.date = selectedDate;
             const res = await apiFetch(`/tasks/api/tasks/${taskId}/dismiss`, {
                 method: "POST",
-                body: { undo: !!undo },
+                body,
             });
             appState = res.state;
             renderAll();
             if (window.refreshCompanion) window.refreshCompanion();
-            showToast(undo ? "Restored to Today" : "Marked Not Today");
+            const dayLabel = selectedDate ? formatDisplayDate(selectedDate) : "Today";
+            showToast(undo ? `Restored to ${dayLabel}` : `Marked Not ${dayLabel}`);
         } catch (e) {
             showToast(e.message);
         }
@@ -1180,9 +1264,11 @@
 
     window.handleCheckTap = async function (taskId, delta) {
         try {
+            const body = { delta };
+            if (selectedDate) body.date = selectedDate;
             const res = await apiFetch(`/tasks/api/tasks/${taskId}/complete`, {
                 method: "POST",
-                body: { delta },
+                body,
             });
             appState = res.state;
             renderAll();

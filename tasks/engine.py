@@ -1081,6 +1081,21 @@ def _ensure_today_completion_record(completions, today_str):
     return rec
 
 
+def _resolve_target_date(target_date=None):
+    """Parse an optional YYYY-MM-DD/date target_date, ensuring it is not in the future or >90d old."""
+    real_today = storage.get_today_date()
+    if target_date is None or target_date == "":
+        return real_today
+    parsed = parse_iso_date(target_date)
+    if not parsed:
+        raise ValueError("Invalid date format (expected YYYY-MM-DD)")
+    if parsed > real_today:
+        raise ValueError("Cannot log or view completions for a future date")
+    if (real_today - parsed).days > 90:
+        raise ValueError("Cannot edit history older than 90 days")
+    return parsed
+
+
 def _apply_auto_daily_progress(t, completions, today, target_c, source_tag):
     """Apply daily auto-sync increment with streak & point accounting. Returns True if mutated."""
     today_str = today.isoformat()
@@ -1102,6 +1117,8 @@ def _apply_auto_daily_progress(t, completions, today, target_c, source_tag):
         prev_done = parse_iso_date(t.get("last_completed_date"))
         if prev_done == today:
             new_streak = max(1, int(t.get("streak", 0) or 0))
+        elif prev_done and prev_done > today:
+            new_streak = int(t.get("streak", 0) or 0) + 1
         elif prev_done and (today - prev_done).days <= 2:
             new_streak = int(t.get("streak", 0) or 0) + 1
         else:
@@ -1109,11 +1126,12 @@ def _apply_auto_daily_progress(t, completions, today, target_c, source_tag):
         t["streak"] = new_streak
         t["best_streak"] = max(int(t.get("best_streak", 0) or 0), new_streak)
         t["total_completions"] = int(t.get("total_completions", 0) or 0) + 1
-        t["last_completed_date"] = today_str
-        t["planned_day"] = None
-        stype = t.get("schedule_type", "one_off")
-        if stype in ("after_completion", "fixed_interval", "monthly", "yearly"):
-            t["due_date"] = compute_next_due_date(t, today)
+        if not prev_done or today > prev_done:
+            t["last_completed_date"] = today_str
+            t["planned_day"] = None
+            stype = t.get("schedule_type", "one_off")
+            if stype in ("after_completion", "fixed_interval", "monthly", "yearly"):
+                t["due_date"] = compute_next_due_date(t, today)
         rec["completed_sections"][tid] = t.get("section") or "habits"
         rec["completed_count"] = len(rec["completed_sections"])
     t["updated_at"] = storage.get_now_iso()
@@ -1308,28 +1326,36 @@ def get_cached_weather_cue(today=None):
     return cue
 
 
-def get_full_state():
-    """Return full Task Manager state payload for the UI."""
-    today = storage.get_today_date()
+def get_full_state(target_date=None):
+    """Return full Task Manager state payload for the UI, optionally for a past date."""
+    real_today = storage.get_today_date()
+    view_date = _resolve_target_date(target_date)
     tasks = storage.load_tasks()
     projects = storage.load_projects()
     completions = storage.load_completions()
     settings = storage.load_settings()
 
-    sync_progress = sync_external_habit_progress(tasks, completions, today)
+    sync_progress = sync_external_habit_progress(tasks, completions, view_date)
 
-    hydrated = hydrate_tasks(tasks, completions, settings, today, sync_progress=sync_progress)
-    summary = build_today_summary(hydrated, completions, settings, today)
-    prompts = get_planner_prompts(today, settings=settings, tasks=tasks)
+    hydrated = hydrate_tasks(tasks, completions, settings, view_date, sync_progress=sync_progress)
+    summary = build_today_summary(hydrated, completions, settings, view_date)
+    # Keep global streak anchored to real today so backfilling yesterday updates today's streak live
+    if view_date < real_today:
+        active_streak, best_streak = compute_global_streak(completions, real_today)
+        summary["streak"] = active_streak
+        summary["best_streak"] = best_streak
+    prompts = get_planner_prompts(real_today, settings=settings, tasks=tasks)
 
     return {
-        "today": today.isoformat(),
+        "today": real_today.isoformat(),
+        "active_date": view_date.isoformat(),
+        "is_past_date": view_date < real_today,
         "tasks": hydrated,
         "projects": projects,
         "settings": settings,
         "today_summary": summary,
         "planner_prompts": prompts,
-        "weather_cue": get_cached_weather_cue(today),
+        "weather_cue": get_cached_weather_cue(real_today),
     }
 
 
@@ -1514,10 +1540,12 @@ def toggle_subtask(task_id, subtask_id):
     return None
 
 
-def toggle_completion(task_id, delta=1):
-    """Increment/decrement today's completion count for a task, updating points, streaks, and next due."""
-    today = storage.get_today_date()
+def toggle_completion(task_id, delta=1, target_date=None):
+    """Increment/decrement completion count for a task on target_date (default today), updating points, streaks, and next due."""
+    real_today = storage.get_today_date()
+    today = _resolve_target_date(target_date)
     today_str = today.isoformat()
+    is_past = today < real_today
     tasks = storage.load_tasks()
     completions = storage.load_completions()
     settings = storage.load_settings()
@@ -1563,7 +1591,7 @@ def toggle_completion(task_id, delta=1):
                 "task": task,
                 "celebrate": None,
                 "points_delta": 0,
-                "state": get_full_state(),
+                "state": get_full_state(target_date=today),
             }
         pts_delta = (new_count - old_count) * pts_total
         rec["points"] = max(0, int(rec.get("points", 0) or 0) + pts_delta)
@@ -1585,13 +1613,17 @@ def toggle_completion(task_id, delta=1):
             new_streak = max(1, int(task.get("streak", 0) or 0) + 1)
             task["streak"] = new_streak
             task["best_streak"] = max(int(task.get("best_streak", 0) or 0), new_streak)
-            task["last_completed_date"] = today_str
+            existing_lcd = parse_iso_date(task.get("last_completed_date"))
+            if not existing_lcd or today > existing_lcd:
+                task["last_completed_date"] = today_str
             sections_map[task_id] = task.get("section", "habits")
             rec["completed_count"] = len(sections_map)
 
         if new_count > old_count:
             task["total_completions"] = int(task.get("total_completions", 0) or 0) + (new_count - old_count)
-            task["last_completed_date"] = today_str
+            existing_lcd = parse_iso_date(task.get("last_completed_date"))
+            if not existing_lcd or today > existing_lcd:
+                task["last_completed_date"] = today_str
         elif new_count < old_count:
             if new_count == 0:
                 snap = undo_meta.pop(task_id, None)
@@ -1616,7 +1648,7 @@ def toggle_completion(task_id, delta=1):
                 "task": task,
                 "celebrate": None,
                 "points_delta": 0,
-                "state": get_full_state(),
+                "state": get_full_state(target_date=today),
             }
 
         old_pts = _points_for_count(pts_total, tpd, old_count)
@@ -1647,6 +1679,8 @@ def toggle_completion(task_id, delta=1):
             prev_done = parse_iso_date(task.get("last_completed_date"))
             if prev_done == today:
                 new_streak = max(1, int(task.get("streak", 0) or 0))
+            elif prev_done and prev_done > today:
+                new_streak = int(task.get("streak", 0) or 0) + 1
             elif prev_done and (today - prev_done).days <= 2 and stype == "daily":
                 new_streak = int(task.get("streak", 0) or 0) + 1
             elif prev_done and stype in ("weekdays", "after_completion", "fixed_interval", "monthly", "yearly"):
@@ -1657,13 +1691,15 @@ def toggle_completion(task_id, delta=1):
             task["streak"] = new_streak
             task["best_streak"] = max(int(task.get("best_streak", 0) or 0), new_streak)
             task["total_completions"] = int(task.get("total_completions", 0) or 0) + 1
-            task["last_completed_date"] = today_str
-            task["planned_day"] = None
+            if not prev_done or today > prev_done:
+                task["last_completed_date"] = today_str
+                task["planned_day"] = None
 
             if stype == "one_off":
                 task["status"] = "completed"
             elif stype in ("after_completion", "fixed_interval", "monthly", "yearly"):
-                task["due_date"] = compute_next_due_date(task, today)
+                if not prev_done or today >= prev_done:
+                    task["due_date"] = compute_next_due_date(task, today)
 
             task["updated_at"] = storage.get_now_iso()
             sections_map[task_id] = task.get("section", "habits")
@@ -1692,11 +1728,11 @@ def toggle_completion(task_id, delta=1):
     storage.save_tasks(tasks)
     storage.save_completions(completions)
 
-    full_state = get_full_state()
+    full_state = get_full_state(target_date=today)
     post_summary = full_state["today_summary"]
 
     celebrate = None
-    if delta > 0:
+    if delta > 0 and not is_past:
         hit_all_today = (
             post_summary["due_today"] > 0
             and post_summary["done_today"] >= post_summary["due_today"]
@@ -1719,9 +1755,10 @@ def toggle_completion(task_id, delta=1):
     }
 
 
-def dismiss_task_today(task_id, undo=False):
-    """Mark a task 'Not Today' (failed/skipped for today) or undo dismissal."""
-    today = storage.get_today_date()
+def dismiss_task_today(task_id, undo=False, target_date=None):
+    """Mark a task 'Not Today' (failed/skipped for target_date) or undo dismissal."""
+    real_today = storage.get_today_date()
+    today = _resolve_target_date(target_date)
     today_str = today.isoformat()
     tasks = storage.load_tasks()
     completions = storage.load_completions()
@@ -1750,13 +1787,14 @@ def dismiss_task_today(task_id, undo=False):
                 "reason": "not_today",
                 "prev_streak": int(task.get("streak", 0) or 0),
             }
-            if task.get("miss_behavior") == "reset_streak":
+            existing_lcd = parse_iso_date(task.get("last_completed_date"))
+            if task.get("miss_behavior") == "reset_streak" and (today == real_today or not existing_lcd or existing_lcd <= today):
                 task["streak"] = 0
 
     task["updated_at"] = storage.get_now_iso()
     storage.save_tasks(tasks)
     storage.save_completions(completions)
-    return {"task": task, "state": get_full_state()}
+    return {"task": task, "state": get_full_state(target_date=today)}
 
 
 def push_task(task_id, target):

@@ -260,9 +260,83 @@ body {
     font-weight: 700;
 }
 
+.hero-date-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-top: 0.15rem;
+}
+
 .hero-date {
     font-size: 0.78rem;
     color: var(--text-secondary);
+}
+
+.history-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.history-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.16rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--border-soft);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.7rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.history-nav-btn:hover {
+    color: var(--text-primary);
+    border-color: rgba(148, 163, 184, 0.4);
+    background: rgba(255, 255, 255, 0.09);
+}
+
+.history-today-btn {
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.35);
+    background: rgba(56, 189, 248, 0.1);
+}
+
+.history-today-btn:hover {
+    color: #7dd3fc;
+    border-color: rgba(56, 189, 248, 0.6);
+    background: rgba(56, 189, 248, 0.18);
+}
+
+.hero-card.past-date-mode {
+    border-color: rgba(56, 189, 248, 0.4);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.12);
+}
+
+.history-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.65rem 0.9rem;
+    margin-bottom: 0.8rem;
+    border-radius: 12px;
+    background: rgba(56, 189, 248, 0.1);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    font-size: 0.82rem;
+    color: var(--text-primary);
+}
+
+.history-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
 }
 
 .streak-pill {

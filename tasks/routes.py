@@ -47,8 +47,12 @@ def _maybe_trigger_garmin_sync():
 @tasks_bp.route("/api/state", methods=["GET"])
 @login_required
 def api_state():
-    garmin_syncing = _maybe_trigger_garmin_sync()
-    state = engine.get_full_state()
+    date_param = request.args.get("date")
+    garmin_syncing = _maybe_trigger_garmin_sync() if not date_param else False
+    try:
+        state = engine.get_full_state(target_date=date_param)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     state["garmin_syncing"] = garmin_syncing
     return jsonify(state)
 
@@ -125,7 +129,11 @@ def api_complete_task(task_id):
         delta = int(payload.get("delta", 1))
     except (TypeError, ValueError):
         delta = 1
-    res = engine.toggle_completion(task_id, delta=delta)
+    target_date = payload.get("date")
+    try:
+        res = engine.toggle_completion(task_id, delta=delta, target_date=target_date)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     if not res:
         return jsonify({"error": "Task not found"}), 404
     return jsonify(res)
@@ -136,7 +144,11 @@ def api_complete_task(task_id):
 def api_dismiss_task(task_id):
     payload = request.get_json(silent=True) or {}
     undo = bool(payload.get("undo", False))
-    res = engine.dismiss_task_today(task_id, undo=undo)
+    target_date = payload.get("date")
+    try:
+        res = engine.dismiss_task_today(task_id, undo=undo, target_date=target_date)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     if not res:
         return jsonify({"error": "Task not found"}), 404
     return jsonify(res)
