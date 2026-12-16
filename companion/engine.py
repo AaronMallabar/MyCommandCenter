@@ -150,7 +150,10 @@ DEFAULT_COMPANION_SETTINGS = {
 
 _settings_lock = threading.RLock()
 _memory_lock = threading.RLock()
+_ai_refresh_lock = threading.Lock()
+_ai_refresh_in_flight = False
 AI_CACHE_TTL_SEC = 1800
+AI_STALE_FALLBACK_SEC = 21600
 
 
 def _atomic_write_json(path, data):
@@ -1188,17 +1191,17 @@ def _generate_ai_brain(settings, base_mood, fitness, nutrition, task_data, extra
     }, sort_keys=True)
     fp = hashlib.sha256(fp_raw.encode("utf-8")).hexdigest()[:16]
 
-    if not force_refresh and os.path.exists(AI_CACHE_FILE):
+    cached_brain = None
+    if os.path.exists(AI_CACHE_FILE):
         try:
             with open(AI_CACHE_FILE, "r", encoding="utf-8") as f:
                 cached = json.load(f)
-            if (
-                isinstance(cached, dict)
-                and cached.get("fp") == fp
-                and (time.time() - float(cached.get("ts", 0))) < AI_CACHE_TTL_SEC
-                and isinstance(cached.get("brain"), dict)
-            ):
-                return cached["brain"]
+            if isinstance(cached, dict) and isinstance(cached.get("brain"), dict):
+                age = time.time() - float(cached.get("ts", 0))
+                if not force_refresh and cached.get("fp") == fp and age < AI_CACHE_TTL_SEC:
+                    return cached["brain"]
+                if age < AI_STALE_FALLBACK_SEC:
+                    cached_brain = cached["brain"]
         except Exception:
             pass
 
@@ -1230,9 +1233,23 @@ Return a JSON object with these exact keys:
   - "action_url": MUST be one of {sorted(VALID_ACTION_URLS)}
 - "pet_lines": array of 3 short, funny/sweet 1-sentence replies when Aaron clicks "Pet / High-Five" (reference something real about his day in at least 1 of them).
 """
+        if not force_refresh:
+            _trigger_bg_ai_brain_refresh(fp, prompt, model_pref, base_mood, fallback)
+            return cached_brain or fallback
+
+        return _refresh_ai_brain_cache(fp, prompt, model_pref, base_mood, fallback) or cached_brain or fallback
+    except Exception as e:
+        logger.debug(f"Companion AI brain fallback used: {e}")
+        return cached_brain or fallback
+
+
+def _refresh_ai_brain_cache(fp, prompt, model_pref, base_mood, fallback):
+    """Fetch companion AI brain from Gemini and persist to AI_CACHE_FILE."""
+    try:
+        from newspaper import engine as np_engine
         ai_res, _ = np_engine._call_gemini_json(prompt, model_name=model_pref)
         if not isinstance(ai_res, dict):
-            return fallback
+            return None
 
         mood = str(ai_res.get("mood") or base_mood).lower()
         if mood not in VALID_MOODS:
@@ -1247,7 +1264,7 @@ Return a JSON object with these exact keys:
                 continue
             txt = str(n.get("text") or "").strip()[:180]
             lbl = str(n.get("action_label") or "Open").strip()[:24]
-            url = str(n.get("action_url") or "/tasks/").strip()
+            url = str(n.get("action_url") or "/tasks/" ).strip()
             if url not in VALID_ACTION_URLS:
                 url = "/tasks/"
             if txt:
@@ -1273,8 +1290,27 @@ Return a JSON object with these exact keys:
             pass
         return brain
     except Exception as e:
-        logger.debug(f"Companion AI brain fallback used: {e}")
-        return fallback
+        logger.debug(f"Companion AI brain refresh failed: {e}")
+        return None
+
+
+def _trigger_bg_ai_brain_refresh(fp, prompt, model_pref, base_mood, fallback):
+    """Refresh companion AI cache in a background thread so requests never block on Gemini."""
+    global _ai_refresh_in_flight
+    with _ai_refresh_lock:
+        if _ai_refresh_in_flight:
+            return
+        _ai_refresh_in_flight = True
+
+    def _worker():
+        global _ai_refresh_in_flight
+        try:
+            _refresh_ai_brain_cache(fp, prompt, model_pref, base_mood, fallback)
+        finally:
+            with _ai_refresh_lock:
+                _ai_refresh_in_flight = False
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def _try_offline_history_reply(message, today_date):
