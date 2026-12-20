@@ -18,13 +18,16 @@ window.setCardsSyncingState = function (isSyncing) {
     const cards = document.querySelectorAll('.glance-card, #readiness-hero-section');
     cards.forEach(card => {
         card.classList.toggle('metric-card-syncing', Boolean(isSyncing));
+        const header = card.querySelector('.glance-card-header, .readiness-title') || card;
         let pill = card.querySelector('.metric-sync-pill');
         if (isSyncing) {
             if (!pill) {
                 pill = document.createElement('div');
                 pill.className = 'metric-sync-pill';
                 pill.innerHTML = '<span class="sync-dot"></span><span>Updating from Garmin…</span>';
-                card.appendChild(pill);
+                header.appendChild(pill);
+            } else if (pill.parentElement !== header) {
+                header.appendChild(pill);
             }
         } else if (pill) {
             pill.remove();
