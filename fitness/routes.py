@@ -18,6 +18,7 @@ from core import (
     EST,
     FOOD_LOGS_FILE,
     GARMIN_DATA_DIR,
+    create_gemini_client,
     generate_gemini_content,
     get_today,
     load_json,
@@ -63,6 +64,12 @@ logger = logging.getLogger(__name__)
 # Nutrition Storage
 food_logs_lock = threading.Lock()
 
+# Single-flight background refresh guards so Gunicorn workers never pile up on slow external APIs
+_ai_refresh_lock = threading.Lock()
+_ai_refresh_in_progress = False
+_pb_refresh_lock = threading.Lock()
+_pb_refresh_in_progress = False
+
 
 def compute_ai_metrics_signature(mgr, today_str=None):
     """Build a deterministic fingerprint of today's cached Garmin metrics so AI captions invalidate when metrics change."""
@@ -93,28 +100,58 @@ def compute_ai_metrics_signature(mgr, today_str=None):
     return json.dumps(payload, sort_keys=True)
 
 
+def _trigger_ai_insights_background_refresh():
+    """Spawn a single-flight background thread to refresh AI insights without blocking HTTP workers."""
+    global _ai_refresh_in_progress
+    with _ai_refresh_lock:
+        if _ai_refresh_in_progress:
+            return
+        _ai_refresh_in_progress = True
+
+    def _worker():
+        global _ai_refresh_in_progress
+        try:
+            result = generate_insights_logic()
+            if result and 'error' not in result:
+                now_ts = time.time()
+                gc.ai_insights_cache = {'data': result, 'timestamp': now_ts}
+                GarminPersistence.save_singleton("ai_insights", gc.ai_insights_cache)
+        except Exception as exc:
+            logger.warning(f"Background AI insights refresh failed: {exc}")
+        finally:
+            with _ai_refresh_lock:
+                _ai_refresh_in_progress = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 @fitness_bp.route('/api/ai_insights')
 @login_required
 def get_ai_insights():
     
     force_refresh = request.args.get('force_refresh', 'false').lower() == 'true'
     
-    # Check cache first (unless force refresh requested or underlying Garmin metrics updated)
+    # Check cache first (unless force refresh requested)
     now = time.time()
-    if not force_refresh and gc.ai_insights_cache['data'] and gc.ai_insights_cache['timestamp']:
-        if now - gc.ai_insights_cache['timestamp'] < AI_CACHE_EXPIRY:
-            mgr = get_sync_manager()
-            current_sig = compute_ai_metrics_signature(mgr)
-            cached_sig = gc.ai_insights_cache['data'].get('metrics_signature')
-            if cached_sig and cached_sig == current_sig:
-                cache_age_min = round((now - gc.ai_insights_cache['timestamp']) / 60)
-                logger.info(f"AI Insights: Returning cached response ({cache_age_min}min old)")
-                result = gc.ai_insights_cache['data'].copy()
-                result['cached_at'] = gc.ai_insights_cache['timestamp']
-                result['cache_age_seconds'] = now - gc.ai_insights_cache['timestamp']
-                return jsonify(result)
-            else:
-                logger.info("AI Insights: Underlying Garmin metrics changed since cache; regenerating.")
+    cached_data = gc.ai_insights_cache.get('data') if isinstance(gc.ai_insights_cache, dict) else None
+    cached_ts = gc.ai_insights_cache.get('timestamp', 0) if isinstance(gc.ai_insights_cache, dict) else 0
+    if not force_refresh and cached_data and cached_ts:
+        is_fresh = (now - cached_ts) < AI_CACHE_EXPIRY
+        mgr = get_sync_manager()
+        current_sig = compute_ai_metrics_signature(mgr)
+        cached_sig = cached_data.get('metrics_signature')
+        cache_age_min = round((now - cached_ts) / 60)
+        result = cached_data.copy()
+        result['cached_at'] = cached_ts
+        result['cache_age_seconds'] = now - cached_ts
+        if is_fresh and cached_sig and cached_sig == current_sig:
+            logger.info(f"AI Insights: Returning cached response ({cache_age_min}min old)")
+            return jsonify(result)
+        # Stale or metrics changed: return cached immediately and refresh in background
+        logger.info("AI Insights: Returning cached response and refreshing in background.")
+        _trigger_ai_insights_background_refresh()
+        result['refreshing'] = True
+        return jsonify(result)
     
     if force_refresh:
         logger.info("AI Insights: Force refresh requested by user")
@@ -728,7 +765,7 @@ def generate_insights_logic():
         )
 
         # ── 6. GEMINI CALL WITH STRUCTURED SYSTEM INSTRUCTION & RETRY ───────────
-        ai_client  = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+        ai_client  = create_gemini_client(timeout_ms=20000)
         settings   = load_settings()
         model_name = settings.get('ai_model', 'gemini-3.5-flash')
 
@@ -1364,7 +1401,7 @@ def log_food():
                 
         if ai_items:
             try:
-                ai_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+                ai_client = create_gemini_client(timeout_ms=20000)
                 settings = load_settings()
                 model_name = settings.get('ai_model', 'gemini-3.5-flash')
                 
@@ -1568,7 +1605,7 @@ def nutrition_chat():
         image_b64 = data.get('image')
         current_items = data.get('current_items', [])
         
-        ai_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+        ai_client = create_gemini_client(timeout_ms=20000)
         settings = load_settings()
         model_name = settings.get('ai_model', 'gemini-3.5-flash')
         
@@ -1643,7 +1680,7 @@ def estimate_ingredients():
         return jsonify({'error': 'Ingredients required'}), 400
         
     try:
-        ai_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+        ai_client = create_gemini_client(timeout_ms=20000)
         settings = load_settings()
         model_name = settings.get('ai_model', 'gemini-3.5-flash')
         
@@ -1858,7 +1895,7 @@ def get_nutrition_analysis():
         })
     
     try:
-        ai_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+        ai_client = create_gemini_client(timeout_ms=20000)
         settings = load_settings()
         model_name = settings.get('ai_model', 'gemini-3.5-flash')
         
@@ -5738,6 +5775,60 @@ def get_heatmap_data():
 
 
 
+def _trigger_missing_recent_pbs_async(missing_recent):
+    """Fetch missing recent personal-best activity details in a background thread."""
+    global _pb_refresh_in_progress
+    if not missing_recent:
+        return
+    with _pb_refresh_lock:
+        if _pb_refresh_in_progress:
+            return
+        _pb_refresh_in_progress = True
+
+    items = list(missing_recent)
+
+    def _worker():
+        global _pb_refresh_in_progress
+        try:
+            client = get_garmin_client()
+            if not client:
+                return
+            pb_path = os.path.join(GARMIN_DATA_DIR, 'personal_bests_details.json')
+            pts = load_json(pb_path, {})
+            changed = False
+            for a in items:
+                aid = str(a.get('activityId'))
+                if aid in pts:
+                    continue
+                start_str = a.get('startTimeLocal', '')
+                is_run = is_running_activity(a)
+                is_bike = is_cycling_activity(a)
+                try:
+                    details = client.get_activity_details(aid)
+                    if details:
+                        pow_bests, pace_bests = pb_parse_activity_details(details)
+                        pts[aid] = {
+                            'power': pow_bests if is_bike else {},
+                            'pace': pace_bests if is_run else {},
+                            'timestamp': time.time(),
+                            'date': start_str,
+                            'is_run': is_run,
+                            'is_bike': is_bike
+                        }
+                        changed = True
+                except Exception as err:
+                    logger.warning(f"Auto-fetch PB details failed for {aid}: {err}")
+            if changed:
+                save_json(pb_path, pts)
+        except Exception as ex:
+            logger.warning(f"Could not connect to Garmin for recent PB check: {ex}")
+        finally:
+            with _pb_refresh_lock:
+                _pb_refresh_in_progress = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 @fitness_bp.route('/api/personal_bests')
 @login_required
 def api_personal_bests():
@@ -5770,31 +5861,7 @@ def api_personal_bests():
                 missing_recent.append(a)
 
         if missing_recent:
-            try:
-                client = get_garmin_client()
-                if client:
-                    for a in missing_recent:
-                        aid = str(a.get('activityId'))
-                        start_str = a.get('startTimeLocal', '')
-                        is_run = is_running_activity(a)
-                        is_bike = is_cycling_activity(a)
-                        try:
-                            details = client.get_activity_details(aid)
-                            if details:
-                                pow_bests, pace_bests = pb_parse_activity_details(details)
-                                pts[aid] = {
-                                    'power': pow_bests if is_bike else {},
-                                    'pace': pace_bests if is_run else {},
-                                    'timestamp': time.time(),
-                                    'date': start_str,
-                                    'is_run': is_run,
-                                    'is_bike': is_bike
-                                }
-                                save_json(os.path.join(GARMIN_DATA_DIR, 'personal_bests_details.json'), pts)
-                        except Exception as err:
-                            logger.warning(f"Auto-fetch PB details failed for {aid}: {err}")
-            except Exception as ex:
-                logger.warning(f"Could not connect to Garmin for recent PB check: {ex}")
+            _trigger_missing_recent_pbs_async(missing_recent)
 
         def init_record():
             return {

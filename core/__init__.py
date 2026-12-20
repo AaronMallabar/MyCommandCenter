@@ -2,12 +2,15 @@ import json
 import logging
 import os
 import shutil
+import threading
 import time
 from datetime import datetime
 from functools import wraps
 from zoneinfo import ZoneInfo
 
 from flask import current_app, jsonify, redirect, request, session, url_for
+from google import genai
+from google.genai import types
 
 logger = logging.getLogger(__name__)
 
@@ -141,11 +144,48 @@ def save_settings(settings):
         return False
 
 
-def generate_gemini_content(client, model, contents, config=None, fallback_models=None):
+_MODEL_COOLDOWN_LOCK = threading.Lock()
+_MODEL_COOLDOWNS = {}
+
+
+def is_gemini_model_in_cooldown(model_name):
+    """Return True if a Gemini model is temporarily cooled down due to 429/503/timeout."""
+    now = time.time()
+    with _MODEL_COOLDOWN_LOCK:
+        expiry = _MODEL_COOLDOWNS.get(model_name, 0)
+        if expiry > now:
+            return True
+        if model_name in _MODEL_COOLDOWNS:
+            del _MODEL_COOLDOWNS[model_name]
+        return False
+
+
+def mark_gemini_model_cooldown(model_name, err_str):
+    """Put a Gemini model on temporary cooldown based on error type."""
+    err_lower = str(err_str).lower()
+    if "429" in err_lower or "resource_exhausted" in err_lower or "quota" in err_lower:
+        cooldown_secs = 600
+    elif any(k in err_lower for k in ("503", "504", "unavailable", "overloaded", "timeout", "timed out")):
+        cooldown_secs = 120
+    else:
+        return
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWNS[model_name] = time.time() + cooldown_secs
+
+
+def create_gemini_client(api_key=None, timeout_ms=20000):
+    """Create a genai.Client configured with a bounded HTTP timeout (in milliseconds)."""
+    key = api_key or os.getenv("GEMINI_API_KEY")
+    try:
+        return genai.Client(api_key=key, http_options=types.HttpOptions(timeout=timeout_ms))
+    except Exception:
+        return genai.Client(api_key=key)
+
+
+def generate_gemini_content(client, model, contents, config=None, fallback_models=None, max_total_seconds=35):
     """
-    Call Gemini with exponential backoff for transient errors, and automatically fall back
-    to an alternate model (gemini-2.5-flash or gemini-2.5-flash-lite) if the primary
-    model hits 503 (high demand) or 429 (quota exhausted).
+    Call Gemini with bounded total time, model cooldown tracking, and automatic fallback
+    to alternate models if the primary model hits 503 (high demand), 429 (quota), or timeout.
     """
     if fallback_models is None:
         candidates = [
@@ -158,12 +198,22 @@ def generate_gemini_content(client, model, contents, config=None, fallback_model
         ]
         fallback_models = [m for m in candidates if m != model]
 
-    models_to_try = [model] + [m for m in fallback_models if m != model]
+    all_candidates = [model] + [m for m in fallback_models if m != model]
+    models_to_try = [m for m in all_candidates if not is_gemini_model_in_cooldown(m)]
+    if not models_to_try:
+        # If every model is in cooldown, try the lighter/reliable fallbacks anyway
+        models_to_try = [m for m in all_candidates if "2.5-flash" in m] or all_candidates[-2:]
 
+    start_ts = time.time()
     last_exception = None
     for m in models_to_try:
+        if time.time() - start_ts >= max_total_seconds:
+            logger.warning(f"Gemini total time budget ({max_total_seconds}s) exceeded; stopping fallback chain.")
+            break
         max_retries = 2
         for attempt in range(max_retries):
+            if attempt > 0 and (time.time() - start_ts >= max_total_seconds):
+                break
             try:
                 if config:
                     return client.models.generate_content(model=m, contents=contents, config=config)
@@ -172,27 +222,26 @@ def generate_gemini_content(client, model, contents, config=None, fallback_model
             except Exception as e:
                 last_exception = e
                 err_str = str(e)
+                err_lower = err_str.lower()
+                is_quota = "429" in err_str or "resource_exhausted" in err_lower or "quota" in err_lower
+                is_timeout = "timeout" in err_lower or "timed out" in err_lower or "504" in err_str
                 is_transient = any(
-                    code in err_str
-                    for code in [
-                        "503",
-                        "504",
-                        "overloaded",
-                        "unavailable",
-                        "Service Unavailable",
-                        "UNAVAILABLE",
-                        "resource_exhausted",
-                        "RESOURCE_EXHAUSTED",
-                        "429",
-                    ]
+                    code in err_lower
+                    for code in ["503", "overloaded", "unavailable", "service unavailable"]
                 )
-                if is_transient and attempt < max_retries - 1:
-                    wait_secs = 1.5 * (attempt + 1)
+                if is_quota or is_timeout:
+                    mark_gemini_model_cooldown(m, err_str)
+                    logger.warning(f"Gemini model {m} skipped ({e}). Moving to next fallback model...")
+                    break
+                if is_transient and attempt < max_retries - 1 and (time.time() - start_ts + 2.0 < max_total_seconds):
+                    wait_secs = 1.0 * (attempt + 1)
                     logger.warning(
                         f"Gemini {m} transient error (attempt {attempt+1}/{max_retries}): {e}. Retrying in {wait_secs}s..."
                     )
                     time.sleep(wait_secs)
                 else:
+                    if is_transient:
+                        mark_gemini_model_cooldown(m, err_str)
                     logger.warning(f"Gemini model {m} failed ({e}). Attempting next fallback model...")
                     break
     if last_exception:

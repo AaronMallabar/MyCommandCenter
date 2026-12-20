@@ -11,7 +11,7 @@ from google import genai
 
 load_dotenv()
 
-from core import load_settings, login_required, save_settings
+from core import create_gemini_client, load_settings, login_required, save_settings
 import fitness.garmin_client as gc
 from fitness.garmin_client import save_ai_insights_cache, server_warmup
 def get_git_command():
@@ -238,7 +238,7 @@ def _discover_live_gemini_models(base_models):
     seen_names = {_normalize_model_label(item.get('name')) for item in merged}
 
     try:
-        client = genai.Client(api_key=api_key)
+        client = create_gemini_client(api_key=api_key, timeout_ms=10000)
         excluded_tokens = (
             'embedding', 'imagen', 'veo', 'tts', 'native-audio',
             'audio', 'aqa', 'robotics', 'computer-use', 'lyria', 'bisheng',

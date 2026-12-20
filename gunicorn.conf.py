@@ -8,7 +8,8 @@ backlog = 2048
 # instances only have 1GB. To prevent OOM-kills, we use a conservative count.
 # A private dashboard really only needs 2 workers.
 workers = min((multiprocessing.cpu_count() * 2) + 1, 2)
-worker_class = 'sync'
+worker_class = 'gthread'
+threads = 4
 worker_connections = 1000
 timeout = 120
 keepalive = 2

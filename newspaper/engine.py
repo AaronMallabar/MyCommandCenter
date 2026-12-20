@@ -19,7 +19,13 @@ from zoneinfo import ZoneInfo
 from google import genai
 from google.genai import types
 
-from core import GARMIN_DATA_DIR, SETTINGS_FILE
+from core import (
+    GARMIN_DATA_DIR,
+    SETTINGS_FILE,
+    create_gemini_client,
+    is_gemini_model_in_cooldown,
+    mark_gemini_model_cooldown,
+)
 from . import storage
 
 logger = logging.getLogger(__name__)
@@ -1082,14 +1088,14 @@ _UNAVAILABLE_MODELS = set()
 _LAST_WORKING_MODEL = None
 
 
-def _call_gemini_json(prompt, model_name="gemini-4-hydrogen"):
-    """Call Gemini API with model fallback chain and parse JSON response."""
+def _call_gemini_json(prompt, model_name="gemini-4-hydrogen", timeout_ms=20000, max_total_seconds=35):
+    """Call Gemini API with bounded timeout, model cooldowns, and fallback chain."""
     global _LAST_WORKING_MODEL
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured")
 
-    client = genai.Client(api_key=api_key)
+    client = create_gemini_client(api_key=api_key, timeout_ms=timeout_ms)
     candidates = []
     if _LAST_WORKING_MODEL and model_name in _UNAVAILABLE_MODELS:
         candidates.append(_LAST_WORKING_MODEL)
@@ -1107,7 +1113,7 @@ def _call_gemini_json(prompt, model_name="gemini-4-hydrogen"):
 
     models_to_try = []
     for m in candidates:
-        if m and m not in _UNAVAILABLE_MODELS and m not in models_to_try:
+        if m and m not in _UNAVAILABLE_MODELS and m not in models_to_try and not is_gemini_model_in_cooldown(m):
             models_to_try.append(m)
 
     if not models_to_try:
@@ -1129,10 +1135,16 @@ def _call_gemini_json(prompt, model_name="gemini-4-hydrogen"):
             temperature=0.35,
         )
 
+    start_ts = time.time()
     last_err = None
     for m in models_to_try:
+        if time.time() - start_ts >= max_total_seconds:
+            logger.warning(f"Newspaper Gemini total time budget ({max_total_seconds}s) exceeded.")
+            break
         fast_thinking = "flash" in m.lower()
         for attempt in range(2):
+            if attempt > 0 and (time.time() - start_ts >= max_total_seconds):
+                break
             try:
                 resp = client.models.generate_content(
                     model=m,
@@ -1156,9 +1168,14 @@ def _call_gemini_json(prompt, model_name="gemini-4-hydrogen"):
                     _UNAVAILABLE_MODELS.add(m)
                     logger.info(f"Newspaper Gemini model {m} unavailable (cached skip): {e}")
                     break
-                if ("503" in err_str or "429" in err_str) and attempt == 0:
-                    time.sleep(1.5)
+                if "429" in err_str or "resource_exhausted" in err_lower or "timeout" in err_lower or "timed out" in err_lower or "504" in err_str:
+                    mark_gemini_model_cooldown(m, err_str)
+                    logger.warning(f"Newspaper Gemini model {m} skipped: {e}")
+                    break
+                if "503" in err_str and attempt == 0 and (time.time() - start_ts + 2.0 < max_total_seconds):
+                    time.sleep(1.0)
                     continue
+                mark_gemini_model_cooldown(m, err_str)
                 logger.warning(f"Newspaper Gemini model {m} failed: {e}")
                 break
     raise last_err or RuntimeError("All Gemini models failed")
