@@ -706,7 +706,7 @@
                     <span class="shortcut-icon">🚴</span>
                     <span class="shortcut-label">Activities</span>
                 </a>
-                <button type="button" class="shortcut-pill shortcut-top-btn" onclick="window.scrollTo({top: 0, behavior: 'smooth'})" title="Scroll back to top">
+                <button type="button" class="shortcut-pill shortcut-top-btn" onclick="window.scrollToTop ? window.scrollToTop() : window.scrollTo({top: 0, behavior: 'smooth'})" title="Scroll back to top">
                     <span class="shortcut-icon">⬆️</span>
                     <span class="shortcut-label">Top</span>
                 </button>
@@ -734,6 +734,7 @@
             <div class="readiness-content">
                 <div class="readiness-title">
                     <span>⚡ Daily Readiness & Coach Briefing</span>
+                    <span id="readiness-date-badge" class="metric-date-badge" style="margin-left: 0.45rem;">--</span>
                     <span id="ai-model-name" style="font-size: 0.7rem; color: var(--text-secondary); font-style: italic;"></span>
                 </div>
                 <div class="readiness-headline" id="ai-headline">
@@ -916,9 +917,10 @@
             </div>
 
             <!-- 6. Sleep Score Glance Card -->
-            <div class="card glance-card" onclick="openMetricDetail('sleep')" title="Click for sleep stages & recovery breakdown">
+            <div id="glance-card-sleep" class="card glance-card" onclick="openMetricDetail('sleep')" title="Click for sleep stages & recovery breakdown">
                 <div class="glance-card-header">
                     <div class="glance-card-title"><span>😴</span> <span>Sleep Score</span></div>
+                    <span id="sleep-date-badge" class="metric-date-badge">--</span>
                 </div>
                 <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.35rem;">
                     <div class="glance-stat-primary">
@@ -942,10 +944,13 @@
             </div>
 
             <!-- 7. HRV Status Glance Card -->
-            <div class="card glance-card" onclick="openMetricDetail('hrv')" title="Click for HRV baseline trends & autonomic recovery">
+            <div id="glance-card-hrv" class="card glance-card" onclick="openMetricDetail('hrv')" title="Click for HRV baseline trends & autonomic recovery">
                 <div class="glance-card-header">
                     <div class="glance-card-title"><span>🫀</span> <span>HRV Status</span></div>
-                    <div id="hrv-status-badge" class="badge" style="font-size: 0.75rem;">--</div>
+                    <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; justify-content: flex-end;">
+                        <span id="hrv-date-badge" class="metric-date-badge">--</span>
+                        <div id="hrv-status-badge" class="badge" style="font-size: 0.75rem;">--</div>
+                    </div>
                 </div>
                 <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.35rem;">
                     <div class="glance-stat-primary">

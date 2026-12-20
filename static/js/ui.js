@@ -599,6 +599,33 @@ window.initDashboardShortcuts = function () {
     }
 };
 
+/**
+ * Reliable scroll-to-top helper for the sticky Top button (works on desktop & mobile Chrome).
+ */
+window.scrollToTop = function () {
+    window._shortcutScrollLockUntil = Date.now() + 750;
+    try {
+        window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+    } catch (e) {
+        window.scrollTo(0, 0);
+    }
+    // Fallback for browsers where documentElement/body is the scrolling container
+    if (document.documentElement) {
+        document.documentElement.scrollTop = 0;
+    }
+    if (document.body) {
+        document.body.scrollTop = 0;
+    }
+    if (window.location.hash && history.replaceState) {
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    const bar = document.getElementById('dashboard-shortcuts');
+    if (bar) {
+        const pills = bar.querySelectorAll('.shortcut-pill[data-section]');
+        pills.forEach((p, idx) => p.classList.toggle('active', idx === 0));
+    }
+};
+
 // Global Escape key and backdrop click to close active modals
 if (!window._globalModalHandlersBound) {
     window._globalModalHandlersBound = true;

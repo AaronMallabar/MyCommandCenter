@@ -2870,6 +2870,101 @@ html {
     line-height: 1;
 }
 
+/* ==========================================================================
+   PER-METRIC DATE BADGES, STALE DIMMING & SYNCING PILL
+   ========================================================================== */
+.metric-date-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.16rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: #94a3b8;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    white-space: nowrap;
+}
+
+.metric-date-badge.is-today {
+    color: #4ade80;
+    background: rgba(74, 222, 128, 0.12);
+    border-color: rgba(74, 222, 128, 0.28);
+}
+
+.metric-date-badge.is-stale {
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.12);
+    border-color: rgba(251, 191, 36, 0.3);
+}
+
+.metric-date-badge.is-missing {
+    color: #cbd5e1;
+    background: rgba(148, 163, 184, 0.14);
+    border-color: rgba(148, 163, 184, 0.3);
+    font-style: italic;
+}
+
+.metric-card-stale {
+    opacity: 0.82;
+    transition: opacity 0.25s ease;
+}
+
+.metric-card-syncing {
+    position: relative;
+    opacity: 0.72 !important;
+    transition: opacity 0.25s ease;
+}
+
+.metric-sync-pill {
+    position: absolute;
+    top: 0.55rem;
+    right: 0.55rem;
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.18rem 0.55rem;
+    border-radius: 999px;
+    font-size: 0.65rem;
+    font-weight: 700;
+    color: #38bdf8;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    pointer-events: none;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.metric-sync-pill .sync-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #38bdf8;
+    animation: pulse-sync 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse-sync {
+    0%, 100% { opacity: 0.35; transform: scale(0.85); }
+    50% { opacity: 1; transform: scale(1.15); }
+}
+
+.glance-ai-pill.is-refreshing {
+    opacity: 0.72;
+    font-style: italic;
+}
+
+/* Give Nutrition section clearance so floating Buddy frog never overlaps Consumption or quick-add chips */
+#section-nutrition {
+    padding-bottom: 5.5rem;
+}
+
+@media (max-width: 768px) {
+    #section-nutrition {
+        padding-bottom: 6.5rem;
+    }
+}
+
 @media (max-width: 768px) {
     .dashboard-shortcuts-bar {
         top: 0.5rem;
@@ -2953,7 +3048,7 @@ html {
 @media (max-width: 768px) {
     body {
         padding: 0.85rem 0.65rem 4.5rem;
-        overflow-x: hidden;
+        overflow-x: clip;
     }
 
     header {

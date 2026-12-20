@@ -2,7 +2,7 @@
 #suite-companion-root {
     position: fixed;
     left: 0;
-    bottom: 0.75rem;
+    bottom: 0.5rem;
     z-index: 65;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     pointer-events: none;

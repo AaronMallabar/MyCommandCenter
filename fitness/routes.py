@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -83,21 +84,51 @@ def compute_ai_metrics_signature(mgr, today_str=None):
     weight = mgr.get_metric_for_date('weight', today_str) or {}
     acts = mgr.get_metric_for_date('activities', today_str) or []
     act_ids = sorted([str(a.get('activityId')) for a in acts if isinstance(a, dict) and a.get('activityId')])
+    sleep_score = n(sleep.get('sleepScore') or sleep.get('score') or (sleep.get('sleepScores') or {}).get('overall', {}).get('value'))
     payload = {
         'date': today_str,
+        'stats_date': (stats.get('calendarDate') or stats.get('date') or '')[:10],
         'steps': n(stats.get('steps', 0)),
         'active_kcal': n(stats.get('active', 0)),
         'total_kcal': n(stats.get('total', 0)),
         'rhr': n(stats.get('resting_hr', 0)),
         'stress': n(stats.get('stress_avg', 0)),
+        'sleep_date': (sleep.get('calendarDate') or sleep.get('date') or '')[:10],
         'sleep_sec': n(sleep.get('sleepTimeSeconds', 0)),
+        'sleep_score': sleep_score,
         'hyd_ml': round(n(hyd.get('intake', 0))),
+        'hrv_date': (hrv.get('calendarDate') or hrv.get('date') or '')[:10],
         'hrv_avg': hrv.get('lastNightAvg') or hrv.get('weeklyAvg') or 0,
         'im_total': n(im.get('total', 0)),
         'weight': n(weight.get('weight', 0)),
         'act_ids': act_ids,
     }
     return json.dumps(payload, sort_keys=True)
+
+
+def compute_metrics_hash(signature_str):
+    """Return a short deterministic SHA-256 hex digest for a canonical metrics signature."""
+    return hashlib.sha256((signature_str or "").encode("utf-8")).hexdigest()[:16]
+
+
+def get_snapshot_synced_at(mgr, today_str=None):
+    """Return the latest synced_at ISO string across today's cached core metric blocks."""
+    if not today_str:
+        today_str = get_today().isoformat()
+    latest_ts = 0.0
+    latest_iso = None
+    for m_name in ('stats', 'sleep', 'hrv', 'hydration', 'stress', 'intensity_minutes', 'weight'):
+        blk = mgr.get_metric_for_date(m_name, today_str) or {}
+        if isinstance(blk, dict):
+            ts = blk.get('timestamp') or 0
+            if ts > latest_ts:
+                latest_ts = ts
+                latest_iso = blk.get('synced_at')
+    if latest_iso:
+        return latest_iso
+    if latest_ts > 0:
+        return datetime.fromtimestamp(latest_ts, EST).isoformat()
+    return None
 
 
 def _trigger_ai_insights_background_refresh():
@@ -254,6 +285,11 @@ def generate_insights_logic():
 
         today_str = today.isoformat()
         yesterday_str = (today - timedelta(days=1)).isoformat()
+
+        # Capture exact snapshot fingerprint BEFORE calling Gemini so concurrent syncs never cause split-brain
+        snapshot_sig = compute_ai_metrics_signature(mgr, today_str)
+        snapshot_hash = compute_metrics_hash(snapshot_sig)
+        snapshot_synced_at = get_snapshot_synced_at(mgr, today_str)
 
         # ── 1. TODAY'S HEALTH SNAPSHOT (from Garmin cache via SyncManager) ─────
         stats        = mgr.get_metric_for_date('stats',    today_str) or {}
@@ -896,7 +932,11 @@ JSON SCHEMA REQUIREMENT:
             'activity_insights': final_activity_insights,
             'is_ai':             True,
             'model_name':        model_name,
-            'metrics_signature': compute_ai_metrics_signature(mgr, today_str)
+            'metrics_signature': snapshot_sig,
+            'metrics_hash':      snapshot_hash,
+            'source_synced_at':  snapshot_synced_at,
+            'source_date':       today_str,
+            'sleep_date':        (sleep_raw.get('calendarDate') or sleep_raw.get('date') or '')[:10] or None,
         }
         
         now = time.time()
@@ -1179,17 +1219,89 @@ def api_food_log():
         entry_name = f"{category} Entry"
 
     entry_id = int(time.time() * 1000)
+    now_ts = time.time()
+    idempotency_key = (
+        data.get('idempotency_key')
+        or request.headers.get('X-Idempotency-Key')
+        or ''
+    )
+    idempotency_key = str(idempotency_key).strip() if idempotency_key else ''
 
     with food_logs_lock:
         logs = load_json(FOOD_LOGS_FILE, [])
         if not isinstance(logs, list):
             logs = []
 
+        # Server-side duplicate protection: match idempotency key OR identical entry within 60s
+        duplicate_entry = None
+        for existing in reversed(logs[-50:]):
+            if not isinstance(existing, dict):
+                continue
+            if idempotency_key and existing.get('idempotency_key') == idempotency_key:
+                duplicate_entry = existing
+                break
+            ex_created = existing.get('created_at')
+            if not ex_created and isinstance(existing.get('id'), (int, float)):
+                # Fallback to millisecond epoch id when created_at wasn't stored on older logs
+                if existing['id'] > 1_000_000_000_000:
+                    ex_created = existing['id'] / 1000.0
+            if (
+                ex_created
+                and (now_ts - float(ex_created)) <= 60.0
+                and existing.get('date') == date_str
+                and existing.get('time') == time_24
+                and str(existing.get('name') or '').strip().lower() == entry_name.lower()
+                and int(round(existing.get('calories', existing.get('kcal', 0)) or 0)) == entry_total_kcal
+            ):
+                duplicate_entry = existing
+                break
+
+        if duplicate_entry is not None:
+            dup_id = duplicate_entry.get('id')
+            day_entries = [l for l in logs if l.get('date') == date_str]
+
+            def _sum_macro_dup(entries, *keys):
+                tot = 0.0
+                for e in entries:
+                    for k in keys:
+                        if k in e and e[k] is not None:
+                            try:
+                                tot += float(e[k])
+                                break
+                            except (ValueError, TypeError):
+                                continue
+                return tot
+
+            daily_totals = {
+                "consumptionKcal": int(round(_sum_macro_dup(day_entries, 'calories', 'kcal', 'totalKcal'))),
+                "protein": _clean_num(round(_sum_macro_dup(day_entries, 'protein', 'protein_g'), 1)),
+                "carbs": _clean_num(round(_sum_macro_dup(day_entries, 'carbs', 'carbs_g'), 1)),
+                "fat": _clean_num(round(_sum_macro_dup(day_entries, 'fat', 'fat_g'), 1)),
+                "sugar": _clean_num(round(_sum_macro_dup(day_entries, 'sugar', 'sugar_g'), 1)),
+                "cholesterol": _clean_num(round(_sum_macro_dup(day_entries, 'cholesterol', 'cholesterol_mg'), 1)),
+                "caffeine": _clean_num(round(_sum_macro_dup(day_entries, 'caffeine', 'caffeine_mg'), 1))
+            }
+            return jsonify({
+                "success": True,
+                "deduplicated": True,
+                "message": "Duplicate request ignored; returning existing meal entry.",
+                "entry": {
+                    "id": str(dup_id),
+                    "date": duplicate_entry.get('date', date_str),
+                    "category": duplicate_entry.get('category', category),
+                    "name": duplicate_entry.get('name', entry_name),
+                    "totalKcal": int(round(duplicate_entry.get('calories', duplicate_entry.get('kcal', entry_total_kcal)) or 0)),
+                    "itemsCount": len(duplicate_entry.get('items', duplicate_entry.get('ingredients', [])))
+                },
+                "dailyTotals": daily_totals
+            }), 200
+
         while any(l.get('id') == entry_id for l in logs):
             entry_id += 1
 
         new_log = {
             'id': entry_id,
+            'created_at': now_ts,
             'date': date_str,
             'time': time_24,
             'display_time': time_display,
@@ -1212,6 +1324,8 @@ def api_food_log():
             'ingredients': saved_items,
             'items': saved_items
         }
+        if idempotency_key:
+            new_log['idempotency_key'] = idempotency_key
         logs.append(new_log)
         save_json(FOOD_LOGS_FILE, logs)
 
@@ -3221,46 +3335,82 @@ def get_dashboard_bootstrap():
         today = get_today()
         today_str = today.isoformat()
         
-        # Check background sync state and trigger if needed
+        # Check background sync state and trigger using Garmin-safe cadence (15 min normal, 10 min morning sleep retry)
         is_syncing = mgr.is_dashboard_syncing()
-        if mgr.client is not None and not is_syncing:
-            last_sync_info = GarminPersistence.get_last_sync_info()
-            last_ts = last_sync_info.get('timestamp', 0)
-            if time.time() - last_ts > 120:
-                mgr.trigger_dashboard_sync()
+        if mgr.client is not None and not is_syncing and mgr.should_auto_sync(today_str):
+            if mgr.trigger_dashboard_sync():
                 is_syncing = True
 
-        # 1. Stats & Metrics
+        # 1. Stats & Metrics (track actual date & synced_at per metric block)
         cal_data = mgr.get_metric_for_date('stats', today_str) or {}
         sleep_data = mgr.get_metric_for_date('sleep', today_str) or {}
         hrv_data = mgr.get_metric_for_date('hrv', today_str) or {}
         hydration_data = mgr.get_metric_for_date('hydration', today_str) or {}
         hr_data_today = mgr.get_metric_for_date('hr', today_str) or {}
-        
-        # If today has no stats yet in cache, fallback to the most recent cached day for initial display
+
+        def _extract_date(doc, fallback=''):
+            if isinstance(doc, dict):
+                raw = doc.get('calendarDate') or doc.get('date') or fallback
+                return str(raw)[:10] if raw else ''
+            return str(fallback)[:10] if fallback else ''
+
+        def _extract_synced_at(doc):
+            if isinstance(doc, dict):
+                if doc.get('synced_at'):
+                    return doc.get('synced_at')
+                if doc.get('timestamp'):
+                    try:
+                        return datetime.fromtimestamp(float(doc['timestamp']), EST).isoformat()
+                    except Exception:
+                        return None
+            return None
+
+        stats_date = _extract_date(cal_data, today_str if (cal_data.get('steps') or cal_data.get('total') or cal_data.get('resting_hr')) else '')
+        sleep_date = _extract_date(sleep_data, today_str if sleep_data.get('sleepTimeSeconds') else '')
+        hrv_date = _extract_date(hrv_data, today_str if (hrv_data.get('weeklyAvg') or hrv_data.get('lastNightAvg')) else '')
+        hr_date = _extract_date(hr_data_today, today_str if (hr_data_today.get('heartRateValues') or hr_data_today.get('restingHeartRate')) else '')
+        hyd_date = _extract_date(hydration_data, today_str if hydration_data else '')
+
+        # If today has no stats yet in cache, fallback to the most recent cached day for initial display (keeping its REAL date!)
         if not cal_data.get('steps') and not cal_data.get('total') and not cal_data.get('resting_hr'):
             prev_d, prev_cal = GarminPersistence.get_latest_cached_day('stats')
             if prev_cal:
                 cal_data = prev_cal
-                sleep_data = mgr.get_metric_for_date('sleep', prev_d) or sleep_data
-                hrv_data = mgr.get_metric_for_date('hrv', prev_d) or hrv_data
-                hydration_data = mgr.get_metric_for_date('hydration', prev_d) or hydration_data
+                stats_date = _extract_date(prev_cal, prev_d)
+                if not sleep_data.get('sleepTimeSeconds'):
+                    s_fb = mgr.get_metric_for_date('sleep', prev_d) or {}
+                    if s_fb.get('sleepTimeSeconds'):
+                        sleep_data = s_fb
+                        sleep_date = _extract_date(s_fb, prev_d)
+                if not hrv_data.get('weeklyAvg') and not hrv_data.get('lastNightAvg'):
+                    h_fb = mgr.get_metric_for_date('hrv', prev_d) or {}
+                    if h_fb.get('weeklyAvg') or h_fb.get('lastNightAvg'):
+                        hrv_data = h_fb
+                        hrv_date = _extract_date(h_fb, prev_d)
+                if not hydration_data.get('intake'):
+                    hy_fb = mgr.get_metric_for_date('hydration', prev_d) or {}
+                    if hy_fb:
+                        hydration_data = hy_fb
+                        hyd_date = _extract_date(hy_fb, prev_d)
 
-        # Independently fall back for sleep and HRV if today has no valid data yet
+        # Independently fall back for sleep and HRV if today has no valid data yet (preserving actual date!)
         if not sleep_data.get('sleepTimeSeconds'):
-            _, prev_sleep = GarminPersistence.get_latest_cached_day('sleep')
+            prev_sleep_d, prev_sleep = GarminPersistence.get_latest_cached_day('sleep')
             if prev_sleep and prev_sleep.get('sleepTimeSeconds'):
                 sleep_data = prev_sleep
+                sleep_date = _extract_date(prev_sleep, prev_sleep_d)
         if not hrv_data.get('weeklyAvg') and not hrv_data.get('lastNightAvg'):
-            _, prev_hrv = GarminPersistence.get_latest_cached_day('hrv')
+            prev_hrv_d, prev_hrv = GarminPersistence.get_latest_cached_day('hrv')
             if prev_hrv and (prev_hrv.get('weeklyAvg') or prev_hrv.get('lastNightAvg')):
                 hrv_data = prev_hrv
+                hrv_date = _extract_date(prev_hrv, prev_hrv_d)
 
         # If today has no HR yet in cache, fallback to most recent cached HR day for initial display
         if not hr_data_today.get('heartRateValues') and not hr_data_today.get('restingHeartRate'):
             prev_hr_d, prev_hr = GarminPersistence.get_latest_cached_day('hr')
             if prev_hr:
                 hr_data_today = prev_hr
+                hr_date = _extract_date(prev_hr, prev_hr_d)
 
         rhr_val = cal_data.get('resting_hr') or hr_data_today.get('restingHeartRate') or hr_data_today.get('sleepingRestingHeartRate') or 0
         max_hr_val = cal_data.get('max_hr') or hr_data_today.get('maxHeartRate') or 0
@@ -3612,12 +3762,47 @@ def get_dashboard_bootstrap():
         last_sync_info['is_syncing'] = is_syncing
 
         current_ai_sig = compute_ai_metrics_signature(mgr, today_str)
+        current_ai_hash = compute_metrics_hash(current_ai_sig)
+        source_synced_at = get_snapshot_synced_at(mgr, today_str)
         cached_ai_data = gc.ai_insights_cache.get('data') if isinstance(gc.ai_insights_cache, dict) else None
-        ai_is_fresh = bool(cached_ai_data and cached_ai_data.get('metrics_signature') == current_ai_sig)
+        ai_is_fresh = bool(
+            cached_ai_data
+            and cached_ai_data.get('metrics_signature') == current_ai_sig
+            and (not cached_ai_data.get('metrics_hash') or cached_ai_data.get('metrics_hash') == current_ai_hash)
+        )
+        if not ai_is_fresh and not is_syncing:
+            _trigger_ai_insights_background_refresh()
+
+        stress_date = _extract_date(stress_data_today, stats_date)
+        im_date = _extract_date(im_data_today, today_str if im_data_today else '')
+        metric_dates = {
+            'sleep': sleep_date,
+            'hrv': hrv_date,
+            'rhr': stats_date or hr_date,
+            'steps': stats_date,
+            'stress': stress_date or stats_date,
+            'intensity_minutes': im_date,
+            'hydration': hyd_date,
+        }
+        metric_synced_at = {
+            'sleep': _extract_synced_at(sleep_data),
+            'hrv': _extract_synced_at(hrv_data),
+            'rhr': _extract_synced_at(cal_data) or _extract_synced_at(hr_data_today),
+            'steps': _extract_synced_at(cal_data),
+            'stress': _extract_synced_at(stress_data_today) or _extract_synced_at(cal_data),
+            'intensity_minutes': _extract_synced_at(im_data_today),
+            'hydration': _extract_synced_at(hydration_data),
+        }
 
         return jsonify({
+            'local_today': today_str,
             'last_sync': last_sync_info,
             'sync_in_progress': is_syncing,
+            'metrics_signature': current_ai_sig,
+            'metrics_hash': current_ai_hash,
+            'source_synced_at': source_synced_at,
+            'metric_dates': metric_dates,
+            'metric_synced_at': metric_synced_at,
             'stats': stats_payload,
             'goals_config': goals_config_payload,
             'longterm_stats': longterm_stats_payload,
@@ -3664,14 +3849,27 @@ def get_sync_status():
 @fitness_bp.route('/api/trigger_sync', methods=['POST'])
 @login_required
 def trigger_manual_dashboard_sync():
-    """Trigger an immediate background sync with Garmin Connect."""
+    """Trigger an immediate background sync with Garmin Connect (5-minute cooldown)."""
     mgr = get_sync_manager()
-    started = mgr.trigger_dashboard_sync(force=True)
+    cooldown = mgr.manual_sync_cooldown_remaining()
+    already_syncing = mgr.is_dashboard_syncing()
+    if already_syncing:
+        started = False
+        message = 'Sync already in progress.'
+    elif cooldown > 0:
+        started = False
+        mins = max(1, (cooldown + 59) // 60)
+        message = f'Sync cooling down — try again in {cooldown}s (~{mins}m).'
+    else:
+        started = mgr.trigger_dashboard_sync(force=True)
+        message = 'Sync started.' if started else 'Sync could not be started.'
     last_sync = GarminPersistence.get_last_sync_info()
     last_sync['is_syncing'] = mgr.is_dashboard_syncing()
     return jsonify({
         'started': started,
         'syncing': mgr.is_dashboard_syncing(),
+        'cooldown_remaining': cooldown if not started and not already_syncing else 0,
+        'message': message,
         'last_sync': last_sync
     })
 
@@ -4882,7 +5080,7 @@ def get_activity_details(activity_id):
                 c_weather = c_telem.get('weather') or {}
                 # Invalidate if weather was cached prior to timezone fix (v2) or telemetry prior to v4 (native RWD run/walk)
                 weather_valid = (c_weather.get('v') == 2)
-                telem_valid = (c_telem.get('v') == 4)
+                telem_valid = (c_telem.get('v') == 5)
                 if (cached_data and not cached_data.get('error') 
                     and c_summary.get('distance') 
                     and c_telem.get('speed') 
@@ -5075,8 +5273,38 @@ def get_activity_details(activity_id):
 
         total_work_kj = None
         if charts.get('power') and any(p for p in charts['power'] if p is not None and p > 0):
-            valid_powers = [p for p in charts['power'] if p is not None and p >= 0]
-            total_work_kj = round(sum(valid_powers) / 1000.0)
+            powers = charts['power']
+            ts_list = charts.get('timestamps') or []
+            if len(ts_list) == len(powers) and len(ts_list) > 1:
+                total_joules = 0.0
+                integrated_s = 0.0
+                for i in range(1, len(powers)):
+                    t0, t1 = ts_list[i - 1], ts_list[i]
+                    p0, p1 = powers[i - 1], powers[i]
+                    if t0 is None or t1 is None:
+                        continue
+                    dt = (float(t1) - float(t0)) / 1000.0
+                    # Skip paused / dropped gaps (> 30s) or non-positive deltas
+                    if dt <= 0 or dt > 30.0:
+                        continue
+                    if p0 is not None and p1 is not None and p0 >= 0 and p1 >= 0:
+                        total_joules += ((float(p0) + float(p1)) * 0.5) * dt
+                        integrated_s += dt
+                    elif p1 is not None and p1 >= 0:
+                        total_joules += float(p1) * dt
+                        integrated_s += dt
+                    elif p0 is not None and p0 >= 0:
+                        total_joules += float(p0) * dt
+                        integrated_s += dt
+                if integrated_s > 0:
+                    total_work_kj = round(total_joules / 1000.0)
+            if total_work_kj is None:
+                valid_powers = [float(p) for p in powers if p is not None and p >= 0]
+                dur_ref = summary.get('movingDuration') or total_dur_s
+                if valid_powers and dur_ref:
+                    total_work_kj = round((sum(valid_powers) / len(valid_powers)) * float(dur_ref) / 1000.0)
+                elif valid_powers:
+                    total_work_kj = round(sum(valid_powers) / 1000.0)
         elif summary.get('averagePower') and summary.get('movingDuration'):
             total_work_kj = round((summary['averagePower'] * summary['movingDuration']) / 1000.0)
         elif summary.get('totalWork'):
@@ -5389,7 +5617,7 @@ def get_activity_details(activity_id):
 
         cad_unit_label = "spm" if is_running else "rpm"
         telemetry = {
-            'v': 4,
+            'v': 5,
             'speed': {
                 'avg_mph': avg_speed_mph,
                 'max_mph': max_speed_mph,
@@ -5421,6 +5649,8 @@ def get_activity_details(activity_id):
             'intensity_factor': if_val,
             'training_stress_score': tss_val,
             'total_work_kj': total_work_kj,
+            'elev_gain_ft': elev_gain_ft,
+            'elev_loss_ft': elev_loss_ft,
             'active_calories': active_calories,
             'cardiac_ceiling': {
                 'avg_hr': avg_hr,

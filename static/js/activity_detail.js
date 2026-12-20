@@ -151,6 +151,11 @@ window.renderStage = function (data, basic, num) {
         ? telem.total_work_kj 
         : (summary.totalWork ? Math.round(summary.totalWork > 100 ? summary.totalWork : summary.totalWork * 4.184) : null);
     const calories = summary.calories || telem.active_calories;
+    const cycleElevGainFt = (telem.elev_gain_ft != null && telem.elev_gain_ft > 0)
+        ? Math.round(telem.elev_gain_ft)
+        : ((runTelem.elev_gain_ft != null && runTelem.elev_gain_ft > 0)
+            ? Math.round(runTelem.elev_gain_ft)
+            : (summary.elevationGain ? Math.round(summary.elevationGain * 3.28084) : 0));
     
     const avgHR = summary.averageHR || (telem.cardiac_ceiling && telem.cardiac_ceiling.avg_hr);
     const maxHR = summary.maxHR || summary.maxHeartRate || (telem.cardiac_ceiling && telem.cardiac_ceiling.max_hr);
@@ -230,6 +235,14 @@ window.renderStage = function (data, basic, num) {
                     <div class="activity-detail-value" style="font-size: 1.25rem; font-weight: 800; color: #fff; margin-top: 0.2rem;">${Math.round(calories)} kcal</div>
                 </div>
                 ` : '')}
+                ${cycleElevGainFt > 0 ? `
+                <div class="activity-detail-card" style="background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255,255,255,0.05); padding: 0.85rem; border-radius: 0.85rem; text-align: center;" title="Total Elevation Gain">
+                    <div class="activity-detail-label" style="font-size: 0.7rem; color: var(--text-secondary); text-transform: uppercase; font-weight: 700;">Total Elevation Gain</div>
+                    <div class="activity-detail-value" style="font-size: 1.25rem; font-weight: 800; color: #22c55e; margin-top: 0.2rem;">
+                        ${cycleElevGainFt.toLocaleString()} <span style="font-size: 0.7rem; opacity: 0.8; font-weight: normal;">ft</span>
+                    </div>
+                </div>
+                ` : ''}
                 ${weather && weather.display ? `
                 <div class="activity-detail-card weather-card" style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); padding: 0.85rem; border-radius: 0.85rem; text-align: center; grid-column: span 2;" title="Weather & Wind during ride">
                     <div class="activity-detail-label" style="font-size: 0.7rem; color: #10b981; text-transform: uppercase; font-weight: 800; letter-spacing: 0.05em;">Weather &amp; Wind</div>

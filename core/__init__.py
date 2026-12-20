@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -111,15 +112,26 @@ def load_json(path, default):
 
 
 def save_json(path, data):
-    parent = os.path.dirname(path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
     try:
         data_to_dump = dict(data) if isinstance(data, dict) else (list(data) if isinstance(data, list) else data)
     except Exception:
         data_to_dump = data
-    with open(path, "w") as f:
-        json.dump(data_to_dump, f, indent=2)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data_to_dump, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
 
 
 def load_settings():

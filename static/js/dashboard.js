@@ -2,8 +2,28 @@
  * Dashboard Stats & Long-term Statistics Updating
  */
 
-window.updateDashboard = function (data, today1d = {}, history = {}) {
+window.updateDashboard = function (data, today1d = {}, history = {}, meta = {}) {
     if (!data) return;
+    const localTodayStr = (meta && meta.local_today) || (window.getEasternDateStr ? window.getEasternDateStr() : window.getLocalDateStr());
+    const metricDates = (meta && meta.metric_dates) || {};
+
+    const applyDateBadge = (badgeId, cardId, metricDateStr) => {
+        const badgeEl = document.getElementById(badgeId);
+        const cardEl = cardId ? document.getElementById(cardId) : (badgeEl ? badgeEl.closest('.glance-card, .readiness-hero') : null);
+        if (window.formatMetricDateBadge && badgeEl) {
+            const info = window.formatMetricDateBadge(metricDateStr, localTodayStr);
+            badgeEl.textContent = info.text;
+            badgeEl.classList.toggle('is-today', info.isToday);
+            badgeEl.classList.toggle('is-stale', info.isStale);
+            badgeEl.classList.toggle('is-missing', info.isMissing);
+            badgeEl.title = info.isToday
+                ? `Synced for ${info.text}`
+                : (info.isMissing ? 'Waiting on watch sync for today' : `Showing last available data (${info.text})`);
+            if (cardEl) {
+                cardEl.classList.toggle('metric-card-stale', info.isStale);
+            }
+        }
+    };
 
     // Steps
     const stepsCount = data.steps || 0;
@@ -171,6 +191,16 @@ window.updateDashboard = function (data, today1d = {}, history = {}) {
     if (window.renderGlanceHRV) {
         window.renderGlanceHRV(hrvPayload, hrvHistory);
     }
+
+    // Per-metric date badges (America/New_York) — never show yesterday's data as today's
+    const sleepDateStr = metricDates.sleep || (sleepSum && sleepSum.date) || data.sleep_date || '';
+    const hrvDateStr = metricDates.hrv || (hrvPayload && (hrvPayload.calendarDate || hrvPayload.date)) || '';
+    const readinessDateStr = (sleepDateStr === localTodayStr && hrvDateStr === localTodayStr)
+        ? localTodayStr
+        : (metricDates.sleep || metricDates.hrv || metricDates.steps || '');
+    applyDateBadge('sleep-date-badge', 'glance-card-sleep', sleepDateStr);
+    applyDateBadge('hrv-date-badge', 'glance-card-hrv', hrvDateStr);
+    applyDateBadge('readiness-date-badge', 'readiness-hero-section', readinessDateStr);
 
     // Week streaks with real history data
     if (window.renderWeekStreak) {

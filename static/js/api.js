@@ -12,10 +12,55 @@ window.preloadedData = {};
 window.cachedActivityInsights = {};
 
 /**
+ * Visually indicate active background Garmin sync on affected cards.
+ */
+window.setCardsSyncingState = function (isSyncing) {
+    const cards = document.querySelectorAll('.glance-card, #readiness-hero-section');
+    cards.forEach(card => {
+        card.classList.toggle('metric-card-syncing', Boolean(isSyncing));
+        let pill = card.querySelector('.metric-sync-pill');
+        if (isSyncing) {
+            if (!pill) {
+                pill = document.createElement('div');
+                pill.className = 'metric-sync-pill';
+                pill.innerHTML = '<span class="sync-dot"></span><span>Updating from Garmin…</span>';
+                card.appendChild(pill);
+            }
+        } else if (pill) {
+            pill.remove();
+        }
+    });
+};
+
+/**
+ * Replace stale AI blurbs with a subtle "Refreshing insight…" placeholder until
+ * regeneration completes against the current metric snapshot.
+ */
+window.showRefreshingInsightsPlaceholder = function () {
+    const headlineEl = document.getElementById('ai-headline');
+    if (headlineEl && !headlineEl.dataset.isGenerating) {
+        headlineEl.textContent = 'Refreshing insight…';
+    }
+    const keys = ['steps', 'sleep', 'hydration', 'hr', 'stress', 'hrv', 'im', 'weight'];
+    keys.forEach(key => {
+        const blurbEl = document.getElementById(`ai-blurb-${key}`);
+        const pillEl = document.getElementById(`ai-pill-${key}`);
+        if (blurbEl && pillEl) {
+            blurbEl.textContent = 'Refreshing insight…';
+            pillEl.classList.add('is-refreshing');
+            pillEl.style.display = 'flex';
+        }
+    });
+};
+
+/**
  * Update the last-sync header pill with actual sync status
  */
 window.updateLastSyncDisplay = function (lastSync, isSyncing, isOffline) {
     const el = document.getElementById('last-sync');
+    if (window.setCardsSyncingState) {
+        window.setCardsSyncingState(Boolean(isSyncing && !isOffline));
+    }
     if (!el) return;
 
     el.style.cursor = 'pointer';
@@ -138,7 +183,7 @@ window.hydrateDashboardFromCache = function () {
         if (!cached || !cached.stats) return false;
 
         if (window.updateDashboard) {
-            window.updateDashboard(cached.stats, cached.today_1d || {}, cached.history || {});
+            window.updateDashboard(cached.stats, cached.today_1d || {}, cached.history || {}, cached.meta || {});
         }
         if (cached.goals_config && window.updateGoalsConfig) {
             window.updateGoalsConfig(cached.goals_config);
@@ -166,10 +211,20 @@ window.refreshDashboardDataSilently = async function () {
         const boot = await bootRes.json();
         if (boot.error) return;
         _saveDashboardSnapshot(boot);
+        const bootMeta = {
+            local_today: boot.local_today,
+            metric_dates: boot.metric_dates || {},
+            metric_synced_at: boot.metric_synced_at || {},
+            metrics_signature: boot.metrics_signature || null,
+            metrics_hash: boot.metrics_hash || null,
+            source_synced_at: boot.source_synced_at || null
+        };
+        window._latestMetricsSignature = bootMeta.metrics_signature;
+        window._latestMetricsHash = bootMeta.metrics_hash;
 
-        // 1. Update stats & cards
+        // 1. Single-pass swap: metrics, date badges, and matched AI insights together
         if (boot.stats && window.updateDashboard) {
-            window.updateDashboard(boot.stats, boot.today_1d, boot.history);
+            window.updateDashboard(boot.stats, boot.today_1d, boot.history, bootMeta);
         }
 
         // 2. Cache updated historical & 1d items
@@ -231,11 +286,16 @@ window.refreshDashboardDataSilently = async function () {
             window.renderWeightChart(hist.weight, '1m');
         }
 
-        // 4. Update AI Insights if present and fresh; otherwise regenerate to match synced metrics
+        // 4. Update AI Insights if present and matched; otherwise show subtle placeholder & regenerate
         if (boot.ai_insights && !boot.ai_insights_stale && window.renderAIInsights) {
-            window.renderAIInsights(boot.ai_insights);
-        } else if (window.fetchAIInsights) {
-            window.fetchAIInsights(false);
+            window.renderAIInsights(boot.ai_insights, bootMeta.metrics_signature, bootMeta.metrics_hash);
+        } else {
+            if (window.showRefreshingInsightsPlaceholder) {
+                window.showRefreshingInsightsPlaceholder();
+            }
+            if (window.fetchAIInsights) {
+                window.fetchAIInsights(false);
+            }
         }
 
         // 5. Brief gentle highlight on the sync pill
@@ -265,10 +325,28 @@ window.manualTriggerSync = async function () {
     try {
         const res = await fetch('/api/trigger_sync', { method: 'POST' });
         if (res.ok) {
-            window.pollSyncStatus();
+            const payload = await res.json().catch(() => ({}));
+            if (payload.started || payload.syncing) {
+                if (window.setCardsSyncingState) window.setCardsSyncingState(true);
+                window.pollSyncStatus();
+            } else {
+                if (window.setCardsSyncingState) window.setCardsSyncingState(false);
+                if (el && payload.message) {
+                    el.textContent = payload.message;
+                    el.title = 'Click to retry after cooldown';
+                    setTimeout(() => {
+                        if (window.updateLastSyncDisplay) {
+                            window.updateLastSyncDisplay(payload.last_sync || window._lastKnownSyncInfo, false, false);
+                        }
+                    }, 3500);
+                } else if (window.updateLastSyncDisplay) {
+                    window.updateLastSyncDisplay(payload.last_sync || window._lastKnownSyncInfo, false, false);
+                }
+            }
         }
     } catch (err) {
         console.error('Trigger sync error:', err);
+        if (window.setCardsSyncingState) window.setCardsSyncingState(false);
     }
 };
 
@@ -290,10 +368,20 @@ window.fetchDashboardData = async function () {
                     bootstrapSuccess = true;
                     isOffline = (boot.stats || {}).offline_mode;
                     _saveDashboardSnapshot(boot);
+                    const bootMeta = {
+                        local_today: boot.local_today,
+                        metric_dates: boot.metric_dates || {},
+                        metric_synced_at: boot.metric_synced_at || {},
+                        metrics_signature: boot.metrics_signature || null,
+                        metrics_hash: boot.metrics_hash || null,
+                        source_synced_at: boot.source_synced_at || null
+                    };
+                    window._latestMetricsSignature = bootMeta.metrics_signature;
+                    window._latestMetricsHash = bootMeta.metrics_hash;
 
-                    // Hydrate dashboard cards & stats
+                    // Hydrate dashboard cards & stats (with per-metric date badges)
                     if (boot.stats && window.updateDashboard) {
-                        window.updateDashboard(boot.stats, boot.today_1d, boot.history);
+                        window.updateDashboard(boot.stats, boot.today_1d, boot.history, bootMeta);
                     }
 
                     // Hydrate goals config & donut meters
@@ -369,9 +457,12 @@ window.fetchDashboardData = async function () {
 
                     if (boot.ai_insights && !boot.ai_insights_stale && window.renderAIInsights) {
                         window._needsAiRefresh = false;
-                        window.renderAIInsights(boot.ai_insights);
+                        window.renderAIInsights(boot.ai_insights, bootMeta.metrics_signature, bootMeta.metrics_hash);
                     } else {
                         window._needsAiRefresh = true;
+                        if (window.showRefreshingInsightsPlaceholder) {
+                            window.showRefreshingInsightsPlaceholder();
+                        }
                     }
 
                     if (window.updateLastSyncDisplay) {
@@ -548,8 +639,20 @@ function ensureRefreshButton() {
 /**
  * Render structured AI Insights into Hero banner, metric pills, and briefing modal
  */
-window.renderAIInsights = function (data) {
+window.renderAIInsights = function (data, expectedSig, expectedHash) {
     if (!data) return;
+
+    // AI-blurb freshness gating: never render blurbs generated against a different metric snapshot
+    const targetSig = expectedSig || window._latestMetricsSignature || null;
+    const targetHash = expectedHash || window._latestMetricsHash || null;
+    const sigMismatch = Boolean(targetSig && data.metrics_signature && data.metrics_signature !== targetSig);
+    const hashMismatch = Boolean(targetHash && data.metrics_hash && data.metrics_hash !== targetHash);
+    if (sigMismatch || hashMismatch) {
+        if (window.showRefreshingInsightsPlaceholder) {
+            window.showRefreshingInsightsPlaceholder();
+        }
+        return;
+    }
 
     // 1. Daily Readiness Hero Banner
     const scoreEl = document.getElementById('ai-readiness-score');
@@ -622,7 +725,10 @@ window.renderAIInsights = function (data) {
         const pillEl = document.getElementById(`ai-pill-${key}`);
         if (blurbEl && text) {
             blurbEl.textContent = text;
-            if (pillEl) pillEl.style.display = 'flex';
+            if (pillEl) {
+                pillEl.classList.remove('is-refreshing');
+                pillEl.style.display = 'flex';
+            }
         }
     }
 
@@ -773,6 +879,7 @@ window.fetchCalorieHistory = async function () {
  * Fetch nutrition data
  */
 window.fetchNutritionData = async function () {
+    const reqSeq = (window._nutritionReqSeq = (window._nutritionReqSeq || 0) + 1);
     try {
         const dateStr = window.getLocalDateStr(window.activeNutritionDate || new Date());
         const [logsRes, customRes, statsRes] = await Promise.all([
@@ -780,6 +887,9 @@ window.fetchNutritionData = async function () {
             fetch('/api/nutrition/custom_foods'),
             fetch(`/api/nutrition/analysis?date=${dateStr}&no_ai=true`).catch(() => null)
         ]);
+
+        // Ignore stale out-of-order responses when user steps dates rapidly
+        if (reqSeq !== window._nutritionReqSeq) return;
 
         let currentLogs = [];
         if (logsRes.ok) {
@@ -800,6 +910,7 @@ window.fetchNutritionData = async function () {
                 console.warn("Metabolic parse skipped/failed:", mErr);
             }
         }
+        if (reqSeq !== window._nutritionReqSeq) return;
         if (window.updateNutritionUI) window.updateNutritionUI(currentLogs, metabolic, analysis);
     } catch (err) {
         console.error("Nutrition fetch error:", err);

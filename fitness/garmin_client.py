@@ -536,7 +536,12 @@ class GarminSyncManager:
     """Central manager for syncing and retrieving Garmin data with local priority."""
     _api_lock = threading.Lock()
     _last_api_call = 0.0
-    
+
+    # Garmin-safe polling cadence (avoid rate-limiting Oracle Cloud IPs)
+    NORMAL_SYNC_INTERVAL = 15 * 60          # 15 minutes normal on-load stale threshold
+    MORNING_SLEEP_RETRY_INTERVAL = 10 * 60  # 10 minutes gentle morning sleep retry (6-9 AM EST)
+    MANUAL_SYNC_COOLDOWN = 5 * 60           # 5 minutes cooldown for manual Sync Now button
+
     def __init__(self, client):
         self.client = client
         self.sync_times = {}
@@ -558,6 +563,60 @@ class GarminSyncManager:
     _dashboard_sync_time = 0.0
     _dashboard_sync_count = 0
 
+    @staticmethod
+    def _stamp_metric(data, fallback_date_str, synced_ts=None):
+        """Stamp canonical `date` (YYYY-MM-DD, preferring Garmin calendarDate) and `synced_at` (America/New_York ISO)."""
+        if not isinstance(data, dict):
+            return data
+        ts = synced_ts if synced_ts is not None else time.time()
+        dt_est = datetime.fromtimestamp(ts, EST)
+        metric_date = data.get('calendarDate') or data.get('date') or fallback_date_str
+        if isinstance(metric_date, str) and len(metric_date) >= 10:
+            metric_date = metric_date[:10]
+        data['date'] = metric_date
+        data['synced_at'] = dt_est.isoformat()
+        data['timestamp'] = ts
+        return data
+
+    def is_morning_sleep_retry_window(self, today_str=None):
+        """Return True between 6:00 AM and 9:00 AM EST when today's sleep has not yet landed."""
+        now_est = datetime.now(EST)
+        if not (6 <= now_est.hour < 9):
+            return False
+        t_str = today_str or now_est.date().isoformat()
+        sleep_month = GarminPersistence.load_month('sleep', t_str)
+        today_sleep = sleep_month.get(t_str) if isinstance(sleep_month, dict) else None
+        if isinstance(today_sleep, dict) and n(today_sleep.get('sleepTimeSeconds', 0)) > 0:
+            sleep_date = (today_sleep.get('calendarDate') or today_sleep.get('date') or '')[:10]
+            if sleep_date == t_str:
+                return False
+        return True
+
+    def get_effective_sync_interval(self, today_str=None, metric=None):
+        """Return the effective stale threshold in seconds respecting morning sleep retry."""
+        if (metric is None or metric == 'sleep') and self.is_morning_sleep_retry_window(today_str):
+            return self.MORNING_SLEEP_RETRY_INTERVAL
+        return self.NORMAL_SYNC_INTERVAL
+
+    def should_auto_sync(self, today_str=None):
+        """Return True if an automatic on-load background sync is due."""
+        if not self.client or self.is_dashboard_syncing():
+            return False
+        last_sync_info = GarminPersistence.get_last_sync_info()
+        last_ts = last_sync_info.get('timestamp', 0) or 0
+        interval = self.get_effective_sync_interval(today_str)
+        return (time.time() - last_ts) >= interval
+
+    def manual_sync_cooldown_remaining(self):
+        """Return remaining cooldown seconds for manual Sync Now (0 if allowed)."""
+        last_sync_info = GarminPersistence.get_last_sync_info()
+        last_ts = max(GarminSyncManager._dashboard_sync_time or 0.0, last_sync_info.get('timestamp', 0) or 0.0)
+        if last_ts <= 0:
+            return 0
+        elapsed = time.time() - last_ts
+        remaining = int(round(self.MANUAL_SYNC_COOLDOWN - elapsed))
+        return remaining if remaining > 0 else 0
+
     @classmethod
     def is_dashboard_syncing(cls):
         return cls._dashboard_sync_active
@@ -571,9 +630,13 @@ class GarminSyncManager:
             if GarminSyncManager._dashboard_sync_active:
                 return False
 
-            now = time.time()
-            if not force and (now - GarminSyncManager._dashboard_sync_time < 60):
-                return False
+            today_str = get_today().isoformat()
+            if force:
+                if self.manual_sync_cooldown_remaining() > 0:
+                    return False
+            else:
+                if not self.should_auto_sync(today_str):
+                    return False
 
             GarminSyncManager._dashboard_sync_active = True
 
@@ -659,9 +722,9 @@ class GarminSyncManager:
         if not force_refresh:
             if date_str in month_data:
                 cached = month_data[date_str]
-                # Stale-while-revalidate for today or near past (5 min for today, 4 hr for near past)
+                # Stale-while-revalidate for today (15 min normal, 10 min morning sleep retry) or near past (4 hr)
                 if (is_today or is_near_past) and self.client is not None:
-                    expiry = 300 if is_today else 14400
+                    expiry = self.get_effective_sync_interval(today.isoformat(), metric=metric) if is_today else 14400
                     cached_ts = cached.get('timestamp', 0) if isinstance(cached, dict) else self.sync_times.get(f"{metric}_{date_str}", 0)
                     if time.time() - cached_ts > expiry:
                         self._trigger_bg_refresh(metric, date_str)
@@ -775,29 +838,40 @@ class GarminSyncManager:
                 return None
 
             # Preserve valid existing cached values if Garmin returns an empty/partial snapshot
+            sync_ts = time.time()
             existing_cached = month_data.get(date_str)
+            preserved_existing = False
             if isinstance(existing_cached, dict) and isinstance(data, dict):
                 if metric == 'sleep' and not data.get('sleepTimeSeconds') and existing_cached.get('sleepTimeSeconds'):
                     merged = existing_cached.copy()
-                    merged['timestamp'] = time.time()
+                    merged['timestamp'] = sync_ts
                     data = merged
+                    preserved_existing = True
                 elif metric == 'hrv' and not data.get('weeklyAvg') and not data.get('lastNightAvg') and (existing_cached.get('weeklyAvg') or existing_cached.get('lastNightAvg')):
                     merged = existing_cached.copy()
-                    merged['timestamp'] = time.time()
+                    merged['timestamp'] = sync_ts
                     data = merged
+                    preserved_existing = True
                 elif metric == 'stats' and data.get('total', 0) == 0 and data.get('steps', 0) == 0 and data.get('resting_hr', 0) == 0 and (existing_cached.get('steps', 0) > 0 or existing_cached.get('total', 0) > 0):
                     merged = existing_cached.copy()
-                    merged['timestamp'] = time.time()
+                    merged['timestamp'] = sync_ts
                     data = merged
+                    preserved_existing = True
                 elif metric == 'hydration' and data.get('intake', 0) == 0 and existing_cached.get('intake', 0) > 0:
                     merged = existing_cached.copy()
-                    merged['timestamp'] = time.time()
+                    merged['timestamp'] = sync_ts
                     data = merged
+                    preserved_existing = True
+
+            if isinstance(data, dict) and not preserved_existing:
+                self._stamp_metric(data, date_str, sync_ts)
+            elif isinstance(data, dict) and preserved_existing and not data.get('synced_at'):
+                self._stamp_metric(data, data.get('date') or date_str, sync_ts)
 
             month_data[date_str] = data
             GarminPersistence.save_month(metric, date_str, month_data)
-            self.sync_times[f"{metric}_{date_str}"] = time.time()
-            GarminPersistence.record_sync(self.sync_times[f"{metric}_{date_str}"], [metric])
+            self.sync_times[f"{metric}_{date_str}"] = sync_ts
+            GarminPersistence.record_sync(sync_ts, [metric])
             return data
         except Exception as e:
             logger.warning(f"Sync failed for {metric} on {date_str}: {e}")
@@ -843,7 +917,7 @@ class GarminSyncManager:
             for entry in steps_list:
                 d_str = entry.get('calendarDate')
                 if d_str:
-                    entry['timestamp'] = time.time()
+                    self._stamp_metric(entry, d_str, time.time())
                     month_data = GarminPersistence.load_month('steps', d_str)
                     month_data[d_str] = entry
                     GarminPersistence.save_month('steps', d_str, month_data)
@@ -872,7 +946,7 @@ class GarminSyncManager:
                     if ym not in by_month:
                         by_month[ym] = GarminPersistence.load_month('weight', d_str)
                     data = dict(s)
-                    data['timestamp'] = time.time()
+                    self._stamp_metric(data, d_str, time.time())
                     by_month[ym][d_str] = data
 
             for ym, m_data in by_month.items():
@@ -913,7 +987,7 @@ class GarminSyncManager:
                 age = (today - current).days
                 is_near_past = 0 <= age <= 3
                 if (is_today or is_near_past) and self.client is not None and allow_live_sync:
-                    expiry = 300 if is_today else 14400
+                    expiry = self.get_effective_sync_interval(today.isoformat(), metric=metric) if is_today else 14400
                     cached = month_data[d_str]
                     cached_ts = cached.get('timestamp', 0) if isinstance(cached, dict) else self.sync_times.get(f"{metric}_{d_str}", 0)
                     if time.time() - cached_ts > expiry:

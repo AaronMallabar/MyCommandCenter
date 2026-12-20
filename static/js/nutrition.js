@@ -142,13 +142,15 @@ window.openClockPicker = function () {
 };
 
 window.shiftNutritionDate = function (dir) {
-    window.activeNutritionDate.setDate(window.activeNutritionDate.getDate() + dir);
-    const today = new Date();
+    const baseDate = window.activeNutritionDate ? new Date(window.activeNutritionDate) : (window.parseLocalDate ? window.parseLocalDate(window.getEasternDateStr()) : new Date());
+    baseDate.setDate(baseDate.getDate() + dir);
+    const todayStr = window.getEasternDateStr ? window.getEasternDateStr() : window.getLocalDateStr(new Date());
+    const today = window.parseLocalDate ? window.parseLocalDate(todayStr) : new Date();
     today.setHours(0, 0, 0, 0);
-    const active = new Date(window.activeNutritionDate);
+    const active = new Date(baseDate);
     active.setHours(0, 0, 0, 0);
 
-    if (active > today) window.activeNutritionDate = new Date();
+    window.activeNutritionDate = active > today ? today : active;
 
     window.updateNutritionDateUI();
     if (window.fetchNutritionData) window.fetchNutritionData();
@@ -156,7 +158,8 @@ window.shiftNutritionDate = function (dir) {
 }
 
 window.resetNutritionToToday = function () {
-    window.activeNutritionDate = new Date();
+    const todayStr = window.getEasternDateStr ? window.getEasternDateStr() : window.getLocalDateStr(new Date());
+    window.activeNutritionDate = window.parseLocalDate ? window.parseLocalDate(todayStr) : new Date();
     window.updateNutritionDateUI();
     if (window.fetchNutritionData) window.fetchNutritionData();
     window.updateFoodModalDateLabel();
@@ -168,7 +171,7 @@ window.updateNutritionDateUI = function () {
     const title = document.getElementById('food-list-title');
 
     const dateStr = window.getLocalDateStr(window.activeNutritionDate);
-    const todayStr = window.getLocalDateStr(new Date());
+    const todayStr = window.getEasternDateStr ? window.getEasternDateStr() : window.getLocalDateStr(new Date());
 
     if (dateStr === todayStr) {
         if (display) display.textContent = 'Today';
@@ -176,9 +179,9 @@ window.updateNutritionDateUI = function () {
         if (title) title.textContent = "Today's Food";
     } else {
         const options = { month: 'short', day: 'numeric', year: 'numeric' };
-        if (display) display.textContent = window.activeNutritionDate.toLocaleDateString(undefined, options);
+        if (display) display.textContent = window.activeNutritionDate.toLocaleDateString('en-US', options);
         if (todayBtn) todayBtn.style.display = 'inline-block';
-        if (title) title.textContent = `Food for ${window.activeNutritionDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+        if (title) title.textContent = `Food for ${window.activeNutritionDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
     }
 };
 
@@ -187,12 +190,12 @@ window.updateFoodModalDateLabel = function () {
     if (!label) return;
     const activeDate = window.activeNutritionDate || new Date();
     const dateStr = window.getLocalDateStr(activeDate);
-    const todayStr = window.getLocalDateStr(new Date());
+    const todayStr = window.getEasternDateStr ? window.getEasternDateStr() : window.getLocalDateStr(new Date());
     if (dateStr === todayStr) {
         label.textContent = 'Today';
     } else {
         const options = { month: 'short', day: 'numeric', year: 'numeric' };
-        label.textContent = activeDate.toLocaleDateString(undefined, options);
+        label.textContent = activeDate.toLocaleDateString('en-US', options);
     }
 };
 
@@ -254,7 +257,13 @@ window.updateNutritionUI = function (logs, metabolicData, aiAnalysis) {
     const list = document.getElementById('food-logs-list');
     if (list) {
         if (logs.length === 0) {
-            list.innerHTML = `<div style="text-align: center; color: var(--text-secondary); margin-top: 2rem;">No entries for ${window.getLocalDateStr(window.activeNutritionDate) === window.getLocalDateStr(new Date()) ? 'today' : 'this date'}.</div>`;
+            const activeDate = window.activeNutritionDate || new Date();
+            const activeDateStr = window.getLocalDateStr(activeDate);
+            const todayStr = window.getEasternDateStr ? window.getEasternDateStr() : window.getLocalDateStr(new Date());
+            const dateLabel = activeDateStr === todayStr
+                ? 'today'
+                : activeDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+            list.innerHTML = `<div style="text-align: center; color: var(--text-secondary); margin-top: 2rem;">No entries for ${dateLabel}.</div>`;
         } else {
             list.innerHTML = logs.slice().reverse().map(l => `
                 <div class="activity-item" style="padding: 1rem; margin-bottom: 0.75rem; background: rgba(255,255,255,0.02); border-radius: 0.75rem; border: 1px solid rgba(255,255,255,0.05); align-items: center; display: flex;">
@@ -1717,6 +1726,20 @@ window.submitJsonFoodLog = async function () {
         return;
     }
 
+    // Client-side idempotency key per distinct payload so retries never create duplicates
+    if (!payload.idempotency_key) {
+        if (window._lastFoodPayloadText === rawText && window._lastFoodIdempotencyKey) {
+            payload.idempotency_key = window._lastFoodIdempotencyKey;
+        } else {
+            const newKey = (window.crypto && typeof window.crypto.randomUUID === 'function')
+                ? window.crypto.randomUUID()
+                : `food_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+            window._lastFoodPayloadText = rawText;
+            window._lastFoodIdempotencyKey = newKey;
+            payload.idempotency_key = newKey;
+        }
+    }
+
     if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.textContent = 'Logging...';
@@ -1726,10 +1749,16 @@ window.submitJsonFoodLog = async function () {
         statusEl.style.color = 'var(--text-secondary)';
     }
 
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 25000) : null;
+
     try {
         const urlParams = new URLSearchParams(window.location.search);
         const queryKey = urlParams.get('key') || urlParams.get('api_key') || localStorage.getItem('dashboard_api_key');
-        const headers = { 'Content-Type': 'application/json' };
+        const headers = {
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': payload.idempotency_key
+        };
         if (queryKey) {
             headers['X-API-Key'] = queryKey;
         }
@@ -1738,16 +1767,21 @@ window.submitJsonFoodLog = async function () {
         const res = await fetch(endpoint, {
             method: 'POST',
             headers: headers,
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            signal: controller ? controller.signal : undefined
         });
 
         const data = await res.json();
         if (res.ok && data.success) {
             input.value = '';
+            window._lastFoodPayloadText = null;
+            window._lastFoodIdempotencyKey = null;
             if (statusEl) {
                 const mealName = data.entry?.name || 'Meal';
                 const kcal = data.entry?.totalKcal ? ` (${data.entry.totalKcal} kcal)` : '';
-                statusEl.textContent = `✓ Logged ${mealName}${kcal}!`;
+                statusEl.textContent = data.deduplicated
+                    ? `✓ Already logged ${mealName}${kcal} (duplicate ignored).`
+                    : `✓ Logged ${mealName}${kcal}!`;
                 statusEl.style.color = '#10b981';
                 setTimeout(() => {
                     if (statusEl && statusEl.textContent.startsWith('✓')) {
@@ -1771,10 +1805,18 @@ window.submitJsonFoodLog = async function () {
     } catch (err) {
         console.error('JSON food log error:', err);
         if (statusEl) {
-            statusEl.textContent = `Network error: ${err.message}`;
-            statusEl.style.color = '#f87171';
+            const isTimeout = err && err.name === 'AbortError';
+            statusEl.textContent = isTimeout
+                ? 'Request timed out — check your food list before retrying (entry may have saved).'
+                : 'Network error — check your food list before retrying (entry may have saved).';
+            statusEl.style.color = '#fbbf24';
+        }
+        // Check server state so user can see if the entry landed
+        if (window.fetchNutritionData) {
+            window.fetchNutritionData();
         }
     } finally {
+        if (timeoutId) clearTimeout(timeoutId);
         if (submitBtn) {
             submitBtn.disabled = false;
             submitBtn.textContent = 'Log Meal (JSON)';

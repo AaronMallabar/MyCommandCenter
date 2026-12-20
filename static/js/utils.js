@@ -172,6 +172,32 @@ window.isDateToday = function (date) {
     return window.getLocalDateStr(d) === window.getEasternDateStr();
 };
 
+/**
+ * Format a metric's calendar date badge relative to today in America/New_York.
+ * Returns { text, isToday, isYesterday, isStale, isMissing }.
+ */
+window.formatMetricDateBadge = function (metricDateStr, todayStrOverride) {
+    const todayStr = (todayStrOverride && String(todayStrOverride).slice(0, 10)) || window.getEasternDateStr();
+    const clean = metricDateStr ? String(metricDateStr).slice(0, 10) : '';
+    if (!clean || !/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+        return { text: 'Waiting on watch sync', isToday: false, isYesterday: false, isStale: true, isMissing: true };
+    }
+    const dt = window.parseLocalDate(clean);
+    const shortLabel = isNaN(dt.getTime())
+        ? clean
+        : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    if (clean === todayStr) {
+        return { text: `Today · ${shortLabel}`, isToday: true, isYesterday: false, isStale: false, isMissing: false };
+    }
+    const yDt = window.parseLocalDate(todayStr);
+    yDt.setDate(yDt.getDate() - 1);
+    const yesterdayStr = window.getLocalDateStr(yDt);
+    if (clean === yesterdayStr) {
+        return { text: `${shortLabel} · Yesterday`, isToday: false, isYesterday: true, isStale: true, isMissing: false };
+    }
+    return { text: shortLabel, isToday: false, isYesterday: false, isStale: true, isMissing: false };
+};
+
 window.ensureChartAnimatorSafe = function () {
     if (!window.Chart) return;
     if (window.Chart.prototype && !window.Chart.prototype._safeDrawPatched) {
